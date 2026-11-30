@@ -113,7 +113,7 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         env:
           # A cold cache builds every conda environment during the run.
-          XCALIBUR_E2E_TIMEOUT: ${{ steps.cache.outputs.cache-hit == 'true' && '600' || '900' }}
+          XCALIBUR_E2E_TIMEOUT: "5"   # DRILL (#51): fail on purpose to exercise the upload
         run: |
           nextflow -version
           micromamba --version
@@ -140,6 +140,7 @@ jobs:
       NXF_VER: "26.10.6"
       XCALIBUR_E2E_REQUIRED: "1"
       XCALIBUR_E2E_PROFILE: test,docker
+      XCALIBUR_E2E_TIMEOUT: "5"   # DRILL (#51): fail on purpose to exercise the upload
     steps:
       - uses: actions/checkout@v7
         with:
