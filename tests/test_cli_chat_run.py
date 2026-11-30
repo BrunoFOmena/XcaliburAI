@@ -329,6 +329,27 @@ def test_chat_confirmation_shows_the_profile(env, chat, capsys):
     assert record["command"][record["command"].index("-profile") + 1] == "test"
 
 
+def test_chat_confirmation_shows_the_manifest_profile_without_override(
+    env, chat, capsys, monkeypatch
+):
+    """The profile line also appears when the profile comes from the manifest (#51)."""
+    cli._discover().get("demo").manifest.workflow.profile = "standard"
+    replies = [tool_call("run_pipeline", **run_args(env)), "Done."]
+    code, _, prompts = chat(replies, ["run it", "y"])
+    assert code == 0 and any("Run it?" in p for p in prompts)
+    out = capsys.readouterr().out
+    assert "profile  standard" in out
+    record = json.loads((env["ws"] / "runs" / "c1" / "run-c1.json").read_text())
+    assert record["command"][record["command"].index("-profile") + 1] == "standard"
+
+
+def test_chat_confirmation_has_no_profile_line_without_a_profile(env, chat, capsys):
+    replies = [tool_call("run_pipeline", **run_args(env)), "Done."]
+    code, _, _ = chat(replies, ["run it", "y"])
+    assert code == 0
+    assert "profile  " not in capsys.readouterr().out
+
+
 def test_chat_shows_the_run_status_after_run_pipeline(env, chat, capsys):
     replies = [tool_call("run_pipeline", **run_args(env), params={"mode": "FAIL"}),
                "The run failed."]

@@ -97,6 +97,12 @@ run) and `tests/data/synthetic_truth.tsv` lists the inserted variants. The `e2e`
 for `homolog` → `main`, and uploads the run directory when it fails. It is a required check on
 `main` (#49). Timeouts: the job stops at 25 minutes, the pipeline at 600 s with a warm cache and
 900 s without one (`XCALIBUR_E2E_TIMEOUT`; 900 s by default when run locally).
+It installs Nextflow (the release's `-dist` file) and micromamba only if their SHA-256 matches the
+one pinned in `ci.yml` (`.github/scripts/fetch-verified.sh`); when bumping `NXF_VER` or
+`MICROMAMBA_VERSION`, update the checksum too. "Documentation" means `docs/`, `LICENSE`, the issue
+template and any `.md` outside `src/` (`.github/scripts/code-paths.sh`); a `.md` under `src/` ships
+with a package (the agents' prompts) and runs the pipeline jobs. With `XCALIBUR_E2E_WORKDIR`, the test
+wipes the directory only if an earlier run of the test created it and nothing else was added there.
 
 ## Originality
 

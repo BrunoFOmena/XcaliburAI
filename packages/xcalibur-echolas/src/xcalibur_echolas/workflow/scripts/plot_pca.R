@@ -7,7 +7,6 @@
 .libPaths(c(Sys.getenv("R_LIBS_USER"), .libPaths()))
 
 library(ggplot2)
-library(readr)
 library(dplyr)
 
 # argumentos
@@ -21,7 +20,7 @@ eigval <- scan(eigenval)
 pc1_var <- round(eigval[1] / sum(eigval) * 100, 1)
 pc2_var <- round(eigval[2] / sum(eigval) * 100, 1)
 
-# ler PCA (PLINK writes min(10, samples) PCs without a header; readr 2 dropped read_table2)
+# ler PCA (PLINK writes min(10, samples) PCs without a header)
 pca <- read.table(eigenvec, header = FALSE, stringsAsFactors = FALSE)
 names(pca) <- c("FID", "IID", paste0("PC", seq_len(ncol(pca) - 2)))
 

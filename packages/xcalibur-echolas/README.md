@@ -43,7 +43,7 @@ Combine profiles with a comma: `xcalibur run echolas --profile docker ...` or `-
 | Trimmomatic | 0.40 | Picard | 3.1.1 |
 | fastp | 1.0.1 | IQ-TREE | 2.3.6 |
 | BWA | 0.7.17 | PLINK | 1.9.0b.7.7 |
-| samtools | 1.19.2 | R | 4.5.3 (ggplot2 4.0.4, readr 2.2.0, dplyr 1.2.1) |
+| samtools | 1.19.2 | R | 4.5.3 (ggplot2 4.0.4, dplyr 1.2.1) |
 | bcftools | 1.19 | unzip, coreutils | 6.0, 9.12 |
 
 They are written in three places that tests keep equal (`tests/test_echolas_container.py`): the `conda` directive of each process (`workflow/modules/*.nf`), the environment files [`workflow/envs/echolas.yml`](src/xcalibur_echolas/workflow/envs/echolas.yml) and [`echolas-pca.yml`](src/xcalibur_echolas/workflow/envs/echolas-pca.yml), and their explicit locks (`*.linux-64.lock`, every package with its build and md5). PLINK and R live in a separate environment because samtools/bcftools 1.19 need zlib < 1.3 and R 4.5 needs zlib >= 1.3.

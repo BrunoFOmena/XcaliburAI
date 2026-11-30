@@ -52,8 +52,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
+      # Tools are downloaded from their releases and installed only if the SHA-256 matches
+      # (issue #51). When bumping a version, update its checksum: the digest GitHub shows
+      # for the release asset (nextflow-<ver>-dist; micromamba-linux-64, also published
+      # as micromamba-linux-64.sha256).
       NXF_VER: "26.10.6"
+      NXF_SHA256: "80e5332f37cd9a3b328fb843271209e090d91a7813f238e92f4efe3b5ee5d8d9"
       MICROMAMBA_VERSION: "2.0.5-0"
+      MICROMAMBA_SHA256: "cdf5a2e18d213617b6c5c32d8763b4e8fc05f8173b4f4017997683cb984357eb"
       XCALIBUR_E2E_REQUIRED: "1"
     steps:
       - uses: actions/checkout@v7
@@ -69,8 +75,9 @@ jobs:
         run: |
           run=true
           if [ "$EVENT" = "pull_request" ] && [ "$BASE" = "homolog" ]; then
-            code=$(git diff --name-only "$BASE_SHA...$HEAD_SHA" \
-              | grep -Ev '^(docs/|LICENSE$|\.github/ISSUE_TEMPLATE/)|\.md$' || true)
+            # Any .md counts as documentation, except under src/ (packaged files such as
+            # the agents' prompts, read at run time): .github/scripts/code-paths.sh.
+            code=$(git diff --name-only "$BASE_SHA...$HEAD_SHA" | bash .github/scripts/code-paths.sh)
             if [ -z "$code" ]; then
               run=false
               echo "Documentation-only change: the end-to-end test is skipped."
@@ -102,11 +109,12 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: |
           mkdir -p "$HOME/.local/bin"
-          curl -fsSL https://get.nextflow.io | bash
-          mv nextflow "$HOME/.local/bin/"
-          curl -fsSL "https://github.com/mamba-org/micromamba-releases/releases/download/${MICROMAMBA_VERSION}/micromamba-linux-64" \
-            -o "$HOME/.local/bin/micromamba"
-          chmod +x "$HOME/.local/bin/micromamba"
+          bash .github/scripts/fetch-verified.sh \
+            "https://github.com/nextflow-io/nextflow/releases/download/v${NXF_VER}/nextflow-${NXF_VER}-dist" \
+            "$NXF_SHA256" "$HOME/.local/bin/nextflow"
+          bash .github/scripts/fetch-verified.sh \
+            "https://github.com/mamba-org/micromamba-releases/releases/download/${MICROMAMBA_VERSION}/micromamba-linux-64" \
+            "$MICROMAMBA_SHA256" "$HOME/.local/bin/micromamba"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           pip install -e ".[dev]" -e packages/xcalibur-echolas
       - name: Run the end-to-end test
@@ -118,6 +126,12 @@ jobs:
           nextflow -version
           micromamba --version
           pytest -m e2e -v
+      - name: Drop conda environments the run did not use
+        # A cache restored through restore-keys (the conda directives changed) still holds
+        # the environments of the old directives; keep only what this run activated, so
+        # the cache saved under the new key does not grow with every change (issue #51).
+        if: steps.scope.outputs.run == 'true' && steps.cache.outputs.cache-hit != 'true'
+        run: bash .github/scripts/prune-conda-cache.sh "$NXF_CONDA_CACHEDIR" "$XCALIBUR_E2E_WORKDIR"
       - name: Upload the run on failure
         if: failure() && steps.scope.outputs.run == 'true'
         uses: actions/upload-artifact@v7
@@ -126,6 +140,7 @@ jobs:
           path: ${{ env.XCALIBUR_E2E_WORKDIR }}
           retention-days: 7
           if-no-files-found: warn
+          include-hidden-files: true   # .nextflow.log, the run's most useful log
 
   # ECHOLAS image (issue #4): build it from the locked environments, check every tool's
   # version inside it, then run the end-to-end test with every step in the container
@@ -137,7 +152,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      NXF_VER: "26.10.6"
+      NXF_VER: "26.10.6"   # same version and checksum as the e2e job
+      NXF_SHA256: "80e5332f37cd9a3b328fb843271209e090d91a7813f238e92f4efe3b5ee5d8d9"
       XCALIBUR_E2E_REQUIRED: "1"
       XCALIBUR_E2E_PROFILE: test,docker
     steps:
@@ -154,8 +170,9 @@ jobs:
         run: |
           run=true
           if [ "$EVENT" = "pull_request" ] && [ "$BASE" = "homolog" ]; then
-            code=$(git diff --name-only "$BASE_SHA...$HEAD_SHA" \
-              | grep -Ev '^(docs/|LICENSE$|\.github/ISSUE_TEMPLATE/)|\.md$' || true)
+            # Any .md counts as documentation, except under src/ (packaged files such as
+            # the agents' prompts, read at run time): .github/scripts/code-paths.sh.
+            code=$(git diff --name-only "$BASE_SHA...$HEAD_SHA" | bash .github/scripts/code-paths.sh)
             if [ -z "$code" ]; then
               run=false
               echo "Documentation-only change: the image is not built."
@@ -200,8 +217,9 @@ jobs:
         if: steps.scope.outputs.run == 'true'
         run: |
           mkdir -p "$HOME/.local/bin"
-          curl -fsSL https://get.nextflow.io | bash
-          mv nextflow "$HOME/.local/bin/"
+          bash .github/scripts/fetch-verified.sh \
+            "https://github.com/nextflow-io/nextflow/releases/download/v${NXF_VER}/nextflow-${NXF_VER}-dist" \
+            "$NXF_SHA256" "$HOME/.local/bin/nextflow"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           pip install -e ".[dev]" -e packages/xcalibur-echolas
       - name: Run the end-to-end test in the container
@@ -217,3 +235,4 @@ jobs:
           path: ${{ env.XCALIBUR_E2E_WORKDIR }}
           retention-days: 7
           if-no-files-found: warn
+          include-hidden-files: true   # .nextflow.log, the run's most useful log
