@@ -83,6 +83,13 @@ class NextflowEngine:
             )
 
     def run(self, spec: RunSpec) -> RunResult:
+        """Plan (``spec.dry_run``) or execute a run and write its provenance record.
+
+        While a run executes, SIGINT/SIGTERM cancel it (the run ends ``cancelled``). Signal
+        handlers can only be installed from the main thread: called from any other thread,
+        a run is not cancelled by a signal and Python delivers it to the main thread as
+        usual. Code that runs several workflows in parallel threads has to stop them itself.
+        """
         command = self.build_command(spec)
         if spec.dry_run:
             return RunResult(run_id=spec.run_id, status="planned", command=command)
@@ -246,13 +253,51 @@ def _terminate(proc: subprocess.Popen[bytes]) -> int:
 
 
 def _group_alive(proc: subprocess.Popen[bytes]) -> bool:
+    """True while the run's process group has a member that can still be stopped.
+
+    A member that already exited but was not reaped yet (a zombie) does not count: a
+    signal does nothing to it, and it lasts until its parent reaps it, which may be never
+    when xcalibur runs as PID 1 in a container without an init (``docker run --init``).
+    ``killpg(pgid, 0)`` counts zombies, so on Linux the members are read from ``/proc``;
+    without ``/proc`` (macOS) zombies still count, and the sweep may wait its grace time.
+
+    A group we may not signal (``PermissionError``: the id now belongs to another user's
+    processes) is not the run's, and waiting for it would be pointless.
+    """
     try:
         os.killpg(proc.pid, 0)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
         return False
-    except PermissionError:
-        return True
-    return True
+    live = _group_has_live_member(proc.pid)
+    return True if live is None else live
+
+
+def _group_has_live_member(pgid: int, proc_root: str = "/proc") -> bool | None:
+    """Whether group ``pgid`` has a member that is not a zombie, read from ``/proc``.
+
+    None when ``/proc`` is not available (not Linux), so the caller falls back.
+    """
+    try:
+        entries = os.listdir(proc_root)
+    except OSError:
+        return None
+    if "self" not in entries:
+        return None
+    for name in entries:
+        if not name.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc_root, name, "stat"), "rb") as handle:
+                stat = handle.read()
+        except OSError:
+            continue  # exited meanwhile
+        # "pid (comm) state ppid pgrp ...": comm may hold spaces and parentheses.
+        fields = stat[stat.rfind(b")") + 1 :].split()
+        if len(fields) < 3 or not fields[2].isdigit():
+            continue
+        if int(fields[2]) == pgid and fields[0] not in (b"Z", b"X"):
+            return True
+    return False
 
 
 def _sweep_group(proc: subprocess.Popen[bytes]) -> None:
@@ -277,8 +322,8 @@ class _CancelRequest:
     The handlers only set a flag, so a signal can arrive at any point (before the
     subprocess starts, right after it, or a second Ctrl+C while stopping it) without
     interrupting the code that stops Nextflow and writes the record. Signals can only be
-    handled in the main thread; elsewhere this is a no-op. A signal the process already
-    ignores stays ignored.
+    handled in the main thread; elsewhere this is a no-op (see ``NextflowEngine.run``). A
+    signal the process already ignores stays ignored.
     """
 
     _SIGNALS = (signal.SIGINT, signal.SIGTERM)
