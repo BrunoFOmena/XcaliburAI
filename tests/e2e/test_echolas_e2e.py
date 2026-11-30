@@ -262,3 +262,29 @@ def test_tree_has_every_sample_and_both_clades(run):
     splits = clades + [leaves - c for c in clades]
     for clade, members in synth.CLADES.items():
         assert set(members) in splits, f"clade {clade} is not a split of: {tree.read_text()}"
+
+
+def _leaf_lengths(newick: str) -> dict[str, float]:
+    """Length of each leaf's terminal branch in a Newick tree."""
+    return {
+        name.strip().strip("'"): float(length)
+        for name, length in re.findall(r"[(,]\s*([^(),:;]+):([0-9.eE+-]+)", newick)
+    }
+
+
+def test_private_snps_give_terminal_branches_of_the_same_order(run):
+    """Issue #52: without the invariant sites, a sample with a private SNP could get a
+    terminal branch near zero (about 2e-6 against 0.04 for the others)."""
+    tree = _find(run["run_dir"], "results/phylogeny/tree/**/strain_tree.treefile").read_text()
+    lengths = _leaf_lengths(tree)
+    private = {
+        v.samples[0]
+        for v in run["variants"]
+        if v.kind == "snp" and len(v.samples) == 1
+    }
+    assert private, "the synthetic dataset has no private SNP"
+    terminal = {s: lengths[s] for s in private}
+    assert min(terminal.values()) > 1e-5, f"a private SNP got no terminal branch: {tree}"
+    assert max(terminal.values()) / min(terminal.values()) < 10, f"branches differ: {tree}"
+    constant = _find(run["run_dir"], "results/phylogeny/constant_sites.txt").read_text()
+    assert sum(int(n) for n in constant.split(",")) > len(run["variants"])
