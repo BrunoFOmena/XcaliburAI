@@ -57,6 +57,22 @@ class RunResult:
     record_path: Path | None = None
 
 
+class RunInterrupted(KeyboardInterrupt):
+    """A stop request (SIGINT/SIGTERM) arrived after the run had already ended on its own.
+
+    The run is not cancelled: its real outcome is kept in ``result`` and its record is
+    already written. Raised so the interruption still reaches the caller; it is a
+    ``KeyboardInterrupt``, so code that handles Ctrl+C handles this too.
+    """
+
+    def __init__(self, result: RunResult, signal_name: str) -> None:
+        super().__init__(
+            f"{signal_name} received after run {result.run_id} had ended ({result.status})"
+        )
+        self.result = result
+        self.signal_name = signal_name
+
+
 class WorkflowEngine(Protocol):
     name: str
 

@@ -12,7 +12,12 @@ from pathlib import Path
 import pytest
 
 from xcalibur.execution import nextflow
-from xcalibur.execution.base import EngineNotFoundError, RunSpec, UnsupportedPlatformError
+from xcalibur.execution.base import (
+    EngineNotFoundError,
+    RunInterrupted,
+    RunSpec,
+    UnsupportedPlatformError,
+)
 from xcalibur.execution.nextflow import NextflowEngine
 from xcalibur.manifest import DomainManifest
 from xcalibur.provenance import RunRecord
@@ -414,6 +419,62 @@ def test_processes_left_behind_by_nextflow_are_stopped(tmp_path, monkeypatch):
     assert result.status == "failed" and result.returncode == 1
     assert "left " in result.log_path.read_text()
     assert group_is_gone(started[0], timeout=1.0)
+
+
+# -- a stop request after Nextflow ended on its own (#55) --------------------------------
+
+
+def interrupt_during(monkeypatch, target, name: str, sig: int = signal.SIGINT) -> None:
+    """Send ``sig`` to ourselves when ``target.name`` is called, then let it run."""
+    real = getattr(target, name)
+
+    def late(*args, **kwargs):
+        os.kill(os.getpid(), sig)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(target, name, late)
+
+
+@posix_only
+@pytest.mark.parametrize("params, status", [({}, "succeeded"), ({"fail": True}, "failed")])
+def test_signal_during_the_sweep_keeps_the_outcome_and_reaches_the_caller(
+    tmp_path, monkeypatch, params, status
+):
+    before = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
+    interrupt_during(monkeypatch, nextflow, "_sweep_group")
+    s = spec(tmp_path, params=params)
+    with pytest.raises(KeyboardInterrupt) as caught:
+        NextflowEngine(fake_nextflow(tmp_path)).run(s)
+    assert isinstance(caught.value, RunInterrupted)
+    result = caught.value.result
+    assert result.status == status and caught.value.signal_name == "SIGINT"
+    record = json.loads((s.run_dir / f"run-{s.run_id}.json").read_text())
+    assert record["status"] == status and record["finished_at"] is not None
+    assert result.record_path == s.run_dir / f"run-{s.run_id}.json"
+    log = result.log_path.read_text()
+    assert f"SIGINT received after Nextflow had ended; the run is kept as {status}" in log
+    assert "run cancelled" not in log
+    assert (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)) == before
+
+
+@posix_only
+def test_sigterm_while_the_record_is_written_is_raised_after_the_write(tmp_path, monkeypatch):
+    interrupt_during(monkeypatch, RunRecord, "write", signal.SIGTERM)
+    s = spec(tmp_path)
+    with pytest.raises(RunInterrupted, match="SIGTERM received after run") as caught:
+        NextflowEngine(fake_nextflow(tmp_path)).run(s)
+    assert caught.value.result.status == "succeeded"
+    record = json.loads(caught.value.result.record_path.read_text())
+    assert record["status"] == "succeeded" and record["returncode"] == 0
+
+
+@posix_only
+def test_a_cancelled_run_is_returned_not_raised(tmp_path, monkeypatch):
+    """A signal that did cancel the run is reported by the status, as before (#20)."""
+    track_start(monkeypatch, interrupt=True)
+    result = NextflowEngine(fake_nextflow(tmp_path)).run(spec(tmp_path, params={"hang": True}))
+    assert result.status == "cancelled"
+    assert "received after Nextflow had ended" not in result.log_path.read_text()
 
 
 def test_platform_without_process_groups_gets_a_clear_error(tmp_path, monkeypatch):

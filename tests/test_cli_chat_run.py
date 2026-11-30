@@ -168,6 +168,29 @@ def test_run_failure_exits_1_and_keeps_the_record(env, capsys):
     assert "boom" in Path(data["log_path"]).read_text()
 
 
+def test_run_interrupted_after_nextflow_ended_exits_130_and_keeps_the_record(
+    env, capsys, monkeypatch
+):
+    """Ctrl+C after Nextflow ended on its own, before the run returned (#55)."""
+    import os
+    import signal
+
+    from xcalibur.execution import nextflow
+
+    real_sweep = nextflow._sweep_group
+
+    def sweep(proc):
+        os.kill(os.getpid(), signal.SIGINT)
+        real_sweep(proc)
+
+    monkeypatch.setattr(nextflow, "_sweep_group", sweep)
+    assert run(env, "--run-id", "late") == 130
+    err = capsys.readouterr().err
+    assert "interrupted (SIGINT) after run late had ended: succeeded" in err
+    record = json.loads((env["ws"] / "runs" / "late" / "run-late.json").read_text())
+    assert record["status"] == "succeeded"
+
+
 def test_run_without_nextflow_exits_1_before_printing_or_creating_anything(env, capsys):
     args = ["run", "demo", "-i", f"reads={env['reads']}", "--workspace", str(env["ws"]),
             "--nextflow", "definitely-not-installed"]

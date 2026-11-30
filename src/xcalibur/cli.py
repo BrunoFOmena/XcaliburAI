@@ -40,7 +40,11 @@ from xcalibur.config import (
     workspace_config_path,
     workspace_location,
 )
-from xcalibur.execution.base import EngineNotFoundError, UnsupportedPlatformError
+from xcalibur.execution.base import (
+    EngineNotFoundError,
+    RunInterrupted,
+    UnsupportedPlatformError,
+)
 from xcalibur.execution.nextflow import NextflowEngine
 from xcalibur.llm import DEFAULT_KEY_ENVS, SUGGESTED_MODELS, SUPPORTED_PROVIDERS, create_provider
 from xcalibur.llm.base import Message, ProviderConfig
@@ -521,6 +525,15 @@ def _enable_line_editing() -> None:
 def main(argv: list[str] | None = None) -> int:
     try:
         return _main(argv)
+    except RunInterrupted as exc:
+        # The run had already ended on its own; say how, so the record is not a surprise.
+        result = exc.result
+        print(
+            f"\ninterrupted ({exc.signal_name}) after run {result.run_id} had ended: "
+            f"{result.status}; record {result.record_path}",
+            file=sys.stderr,
+        )
+        return EXIT_INTERRUPTED
     except KeyboardInterrupt:
         print("\ninterrupted", file=sys.stderr)
         return EXIT_INTERRUPTED
