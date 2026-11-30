@@ -126,6 +126,7 @@ jobs:
           path: ${{ env.XCALIBUR_E2E_WORKDIR }}
           retention-days: 7
           if-no-files-found: warn
+          include-hidden-files: true   # .nextflow.log, the run's most useful log
 
   # ECHOLAS image (issue #4): build it from the locked environments, check every tool's
   # version inside it, then run the end-to-end test with every step in the container
@@ -218,3 +219,4 @@ jobs:
           path: ${{ env.XCALIBUR_E2E_WORKDIR }}
           retention-days: 7
           if-no-files-found: warn
+          include-hidden-files: true   # .nextflow.log, the run's most useful log
