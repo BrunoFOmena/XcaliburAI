@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from xcalibur_echolas import plugin
+from xcalibur_echolas.results import summarize_tree
 
 WORKFLOW_DIR = plugin().workflow_path.parent
 SCRIPT = WORKFLOW_DIR / "scripts" / "constant_sites.sh"
@@ -74,3 +75,11 @@ def test_the_tree_gets_the_invariant_sites_and_no_ascertainment_correction():
     assert "$script_constant $vcf $ref" in _process("PHYLO_CONSTANT_SITES")
     text = MODULE.read_text(encoding="utf-8")
     assert "PHYLO_TREE(multi, constant)" in text
+
+
+def test_total_length_of_a_tree_per_genome_site_is_not_rounded_to_zero(tmp_path):
+    """Lengths per genome site are tiny (#52): 4 decimals would report this tree as 0."""
+    tree = tmp_path / "t.treefile"
+    tree.write_text("(A:0.0000133,B:0.0000133,(C:0.0000133,D:0.0000133)100/100:0.0000021);\n")
+    assert summarize_tree(tree)["total_tree_length"] == pytest.approx(5.53e-5)
+

@@ -257,7 +257,9 @@ def summarize_tree(path: Path) -> dict[str, Any]:
             f"UFBoot >= {UFBOOT_MIN:g} (IQ-TREE guidance). Splits are bipartitions of an "
             "unrooted tree; each is listed by its smaller side."
         ),
-        "total_tree_length": round(total_length, 4),
+        # Significant digits, not decimals: lengths are per genome site (#52), so a tree
+        # can total 1e-4 or less and round(..., 4) would report 0.
+        "total_tree_length": float(f"{total_length:.5g}"),
         "splits": splits[:MAX_LISTED],
         "splits_not_listed": max(0, len(splits) - MAX_LISTED),
     }

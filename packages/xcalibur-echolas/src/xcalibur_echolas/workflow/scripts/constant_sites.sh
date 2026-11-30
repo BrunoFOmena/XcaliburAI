@@ -10,6 +10,10 @@
 # out or with no coverage count as reference. Bases other than A/C/G/T (N, IUPAC codes)
 # are not counted.
 #
+# Each VCF record is one alignment column, so the subtraction is per record: a site split
+# into several records (multiallelic split with `bcftools norm -m-`) would be subtracted
+# twice. The phylogeny VCF comes from GATK, which keeps a multiallelic site in one record.
+#
 # Usage: constant_sites.sh <vcf> <reference.fasta>
 
 set -euo pipefail
