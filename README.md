@@ -182,7 +182,7 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md). Pull requests always target `homolog`; 
 <details>
 <summary><b>Which operating systems are supported?</b></summary>
 
-Running workflows is supported on **Linux and macOS** only, as Nextflow itself. On Windows, use WSL: there `xcalibur run` and the assistant refuse to execute with a clear error, while `xcalibur plan` and `--dry-run` still work. Ctrl+C (SIGINT) or SIGTERM at any point of a run stops Nextflow and every process it started, marks the run `cancelled` and still writes `run-<id>.json`; pressing Ctrl+C again does not interrupt that cleanup. Processes Nextflow leaves behind when it exits (for example a conda environment still being built after a failure) are stopped too.
+Running workflows is supported on **Linux and macOS** only, as Nextflow itself. On Windows, use WSL: there `xcalibur run` and the assistant refuse to execute with a clear error, while `xcalibur plan` and `--dry-run` still work. Ctrl+C (SIGINT) or SIGTERM at any point of a run stops Nextflow and every process it started, marks the run `cancelled` and still writes `run-<id>.json`; pressing Ctrl+C again does not interrupt that cleanup. A Ctrl+C that arrives after Nextflow has already ended on its own (while xcalibur finishes the run) does not change the run's status, which is recorded as it was, but it is not lost: `xcalibur run` exits 130 and the run log notes the late interruption. Processes Nextflow leaves behind when it exits (for example a conda environment still being built after a failure) are stopped too.
 </details>
 
 <details>

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from xcalibur.execution.base import (
     EngineNotFoundError,
+    RunInterrupted,
     RunResult,
     RunSpec,
     UnsupportedPlatformError,
@@ -100,7 +101,14 @@ class NextflowEngine:
         # From here on SIGINT/SIGTERM only request cancellation; they never raise, so no
         # signal can leave Nextflow running or skip the provenance record.
         with _CancelRequest() as cancel:
-            return self._execute(spec, command, cancel)
+            result = self._execute(spec, command, cancel)
+        # The handlers are restored: a signal from now on reaches the caller directly. One
+        # that came after Nextflow ended on its own (while the group was swept or the
+        # record written) did not cancel anything, but must not be lost either (#55).
+        if cancel.requested and result.status != "cancelled":
+            _note_late_interrupt(result, cancel.signal_name)
+            raise RunInterrupted(result, cancel.signal_name)
+        return result
 
     def _execute(self, spec: RunSpec, command: list[str], cancel: _CancelRequest) -> RunResult:
         run_dir = spec.run_dir.absolute()
@@ -203,6 +211,20 @@ class NextflowEngine:
                     else:
                         status = "succeeded" if returncode == 0 else "failed"
         return status, returncode
+
+
+def _note_late_interrupt(result: RunResult, signal_name: str) -> None:
+    """Say in the run's log that a stop request came after the run ended (best effort)."""
+    if result.log_path is None:
+        return
+    try:
+        with result.log_path.open("a", encoding="utf-8") as log:
+            log.write(
+                f"xcalibur: {signal_name} received after Nextflow had ended; the run is kept "
+                f"as {result.status}\n"
+            )
+    except OSError:
+        pass
 
 
 def _software(run_dir: Path, cancelled: bool = False) -> dict | None:
@@ -350,9 +372,12 @@ class _CancelRequest:
 
     def __init__(self) -> None:
         self.requested = False
+        self.signal_name = ""
         self._previous: dict[int, object] = {}
 
     def _handler(self, signum, frame) -> None:
+        if not self.requested:
+            self.signal_name = signal.Signals(signum).name
         self.requested = True
 
     def __enter__(self) -> _CancelRequest:
