@@ -23,11 +23,17 @@ if [ ! -d "$cache" ]; then
 fi
 
 # Names of the cache entries the tasks activated ("<cache>/<name>" in a .command.run).
+# A task script may escape characters of the path (a space as "\ "), so it is unescaped
+# first. The name is the last path component, taken with sed: counting the prefix length
+# with ${#cache} (characters) and cutting with cut -c (bytes in GNU coreutils) disagree
+# on a non-ASCII path.
 pattern=$(printf '%s/' "$cache" | sed 's/[][\.*^$+?(){}|]/\\&/g')
 used=$(
     find "$root" -path '*/work/*/*/.command.run' -type f -print0 2>/dev/null \
-        | xargs -0 -r grep -hoE -- "${pattern}[^/\"' [:space:]]+" 2>/dev/null \
-        | cut -c "$((${#cache} + 2))-" \
+        | xargs -0 -r cat -- 2>/dev/null \
+        | sed 's/\\\(.\)/\1/g' \
+        | grep -oE -- "${pattern}[^/\"' [:space:]]+" \
+        | sed 's|.*/||' \
         | sort -u || true
 )
 if [ -z "$used" ]; then
@@ -35,10 +41,24 @@ if [ -z "$used" ]; then
     exit 0
 fi
 
+entries=()
+for entry in "$cache"/*; do
+    [ -e "$entry" ] && entries+=("$entry")
+done
+# Second guard: names were found, but none is an entry of the cache. Something does not
+# match (a path written differently), so nothing is removed rather than everything.
+matched=0
+for entry in "${entries[@]}"; do
+    grep -qxF -- "$(basename "$entry")" <<<"$used" && matched=$((matched + 1))
+done
+if [ "$matched" -eq 0 ]; then
+    echo "no entry of $cache matches what the tasks activated; nothing removed"
+    exit 0
+fi
+
 kept=0
 removed=0
-for entry in "$cache"/*; do
-    [ -e "$entry" ] || continue
+for entry in "${entries[@]}"; do
     name=$(basename "$entry")
     if grep -qxF -- "$name" <<<"$used"; then
         kept=$((kept + 1))

@@ -69,8 +69,10 @@ def _prepare_workdir(root: Path) -> None:
     """Make ``root`` an empty work directory for this run, marked as the test's own.
 
     Only a directory this test created earlier is wiped, never one picked by mistake:
-    it must hold the marker and nothing but what the test writes (``OWN``). Files added
-    there later are someone's, so the directory is refused, not wiped.
+    it must hold the marker and, at its top level, nothing but what the test writes
+    (``OWN``). Files added there later are someone's, so the directory is refused, not
+    wiped. Only the top level is checked: ``data/`` and ``workspace/`` are the test's own
+    and are wiped with whatever is inside them.
     """
     if root.exists() and not root.is_dir():
         pytest.fail(f"XCALIBUR_E2E_WORKDIR={root} is a file, not a directory; pick a directory")

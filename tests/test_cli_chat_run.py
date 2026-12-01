@@ -329,9 +329,7 @@ def test_chat_confirmation_shows_the_profile(env, chat, capsys):
     assert record["command"][record["command"].index("-profile") + 1] == "test"
 
 
-def test_chat_confirmation_shows_the_manifest_profile_without_override(
-    env, chat, capsys, monkeypatch
-):
+def test_chat_confirmation_shows_the_manifest_profile_without_override(env, chat, capsys):
     """The profile line also appears when the profile comes from the manifest (#51)."""
     cli._discover().get("demo").manifest.workflow.profile = "standard"
     replies = [tool_call("run_pipeline", **run_args(env)), "Done."]
