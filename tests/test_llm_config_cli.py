@@ -201,6 +201,11 @@ def test_invalid_yaml_is_one_line_with_line_and_column(tmp_path, capsys, content
         ("\ufeffllm: \x07\n", "1:6"),
         ("llm:\u2028  model: a\x07\n", "2:11"),
         ("llm:\x85\u2029  model: a\x07\n", "3:11"),
+        # #64: a BOM is not a column anywhere in the line, as in PyYAML.
+        ("llm: a\ufeffb\x07\n", "1:8"),
+        ("\ufeffllm: a\ufeff\ufeffb\x07\n", "1:8"),
+        ("llm:\n  model: a\ufeffb\x07\n", "2:12"),
+        ("\ufeffllm:\r\n  model: \ufeffa\x07\r\n", "2:11"),
     ],
 )
 def test_disallowed_character_reports_line_and_column(tmp_path, capsys, content, where):
@@ -212,6 +217,28 @@ def test_disallowed_character_reports_line_and_column(tmp_path, capsys, content,
         f"error: {path}:{where}: invalid YAML "
         "(unacceptable character #x0007: special characters are not allowed)\n"
     )
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        "llm: a\ufeffb",
+        "\ufeff\ufeffllm: \ufeff",
+        "llm:\n  model: \ufeffa\ufeff",
+        "llm:\u2028\ufeff\x85  \ufeffx",
+        "\ufeff",
+    ],
+)
+def test_disallowed_character_column_is_the_one_pyyaml_counts(tmp_path, capsys, prefix):
+    # PyYAML's own reader, moved over the text before the bad character, gives the mark.
+    reader = yaml.reader.Reader(prefix)
+    reader.forward(len(prefix))
+    path = tmp_path / "bad.yaml"
+    path.write_bytes((prefix + "\x07\n").encode("utf-8"))
+    assert cli.main(["check-llm", "--config", str(path)]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith(f"error: {path}:{reader.line + 1}:{reader.column + 1}: invalid YAML")
+    assert "Traceback" not in err
 
 
 def test_yaml_error_without_position_is_one_line(tmp_path, capsys, monkeypatch):

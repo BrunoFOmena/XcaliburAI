@@ -179,12 +179,13 @@ def _yaml_error_message(path: Path, text: str, exc: yaml.YAMLError) -> str:
         return f"{path}:{mark.line + 1}:{mark.column + 1}: invalid YAML ({_one_line(problem)})"
     if isinstance(exc, yaml.reader.ReaderError) and isinstance(exc.character, int):
         # A character YAML does not allow: only an offset into the text, no mark.
-        # Count lines and columns as PyYAML marks do: a leading BOM is not a column.
-        start = 1 if text.startswith("\ufeff") else 0
-        before = text[start : exc.position]
+        # Count lines and columns as PyYAML marks do (Reader.forward): a BOM is never a
+        # column, wherever it is in the line (#64).
+        before = text[: exc.position]
         breaks = list(_YAML_LINE_BREAK.finditer(before))
         line = len(breaks) + 1
-        column = len(before) - (breaks[-1].end() if breaks else 0) + 1
+        current = before[breaks[-1].end() :] if breaks else before
+        column = len(current) - current.count("\ufeff") + 1
         problem = f"unacceptable character #x{exc.character:04x}: {exc.reason}"
         return f"{path}:{line}:{column}: invalid YAML ({_one_line(problem)})"
     return f"{path}: invalid YAML ({_one_line(str(exc))})"
