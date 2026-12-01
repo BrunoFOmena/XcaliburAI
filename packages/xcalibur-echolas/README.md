@@ -24,6 +24,12 @@ The conservative path uses the same Q15 thresholds, as Trimmomatic options: they
 
 The conservative path keeps both mates of a pair that reads into the adapter (`keepBothReads`, the `:2:True` of `ILLUMINACLIP`, #92). Without it, Trimmomatic keeps only R1 in palindrome mode and writes it to the unpaired output, which the pipeline does not use, so samples with short inserts lost those pairs: 28% of them in the benchmark of #83.
 
+## Phylogeny model
+
+The tree (`results/phylogeny/tree/phylogeny/strain_tree.treefile`) is a maximum-likelihood tree from IQ-TREE 2.3.6 with **`GTR+G`**, 1000 ultrafast bootstraps (UFBoot) and 1000 SH-aLRT replicates. The alignment (`strain_snps_multialignment.fasta`) has one column per site of the phylogeny VCF (`strain_snps_Fphylo.vcf.gz`), so it holds almost only variable sites. The rest of the genome is given to IQ-TREE as **invariant sites**: `PHYLO_CONSTANT_SITES` counts the A, C, G and T of the reference outside those columns (`results/phylogeny/constant_sites.txt`, passed as `-fconst A,C,G,T`). Branch lengths are therefore **substitutions per genome site**: a sample with one private SNP in a 32 Mb *Leishmania* genome gets a terminal branch of about 3e-8, and `read_tree` reports the total length with significant digits so it does not round to 0.
+
+Why (issue #52): with only variable sites and no correction, the model overestimates the rate of change, the branch between clades saturates and a private SNP can be placed on an internal branch, which left some terminal branches near zero (about 2e-6 against 0.04 for samples with the same number of private SNPs). The ascertainment-bias correction `+ASC` is not used because IQ-TREE rejects it when a column is constant among the samples, which happens whenever every sample carries the ALT allele of a site (three such sites in the synthetic test data). Assumptions: every reference position that is not a VCF site counts as identical to the reference in every sample, including positions filtered out or without coverage; bases other than A/C/G/T in the reference are not counted. Heterozygous calls enter the alignment as the ALT allele and missing calls as `N` (unchanged).
+
 ## Running environment
 
 The pipeline runs in either of two ways, with the same tool versions:
@@ -98,4 +104,4 @@ Result tools (agents see them as `echolas__<name>`). They read a finished run of
 | `read_pca` | `.eigenval`, `.eigenvec` (PLINK) | Eigenvalues, each PC's share of the computed PCs, PC1/PC2 per sample |
 | `read_tree` | `.treefile` (IQ-TREE) | Leaves, splits (bipartitions) with SH-aLRT/UFBoot, supported or not (SH-aLRT >= 80 and UFBoot >= 95), branch lengths, total length |
 
-Caveats are decided by the tool, not the model: fewer than 10 samples, samples with more than 20% missing genotypes, no heterozygous calls, PCA shares of a partial set of PCs, unsupported splits, branch lengths inflated by SNP-only data without ascertainment correction (#52), and diploid calling of an often aneuploid organism. The readers use only the Python standard library and stream large VCFs; long lists are cut at 50 items (200 for samples), with the count of what was left out.
+Caveats are decided by the tool, not the model: fewer than 10 samples, samples with more than 20% missing genotypes, no heterozygous calls, PCA shares of a partial set of PCs, unsupported splits, branch lengths in substitutions per genome site that take every position outside the VCF as identical to the reference (#52), and diploid calling of an often aneuploid organism. The readers use only the Python standard library and stream large VCFs; long lists are cut at 50 items (200 for samples), with the count of what was left out.

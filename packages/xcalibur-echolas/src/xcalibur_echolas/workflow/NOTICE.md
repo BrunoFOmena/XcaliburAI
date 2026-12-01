@@ -3,6 +3,7 @@
 The files in this directory (`main.nf`, `nextflow.config`, `modules/`, `scripts/`) are
 adapted from **ECHOLAS**, https://github.com/MCamposDA/ECHOLAS, imported at commit
 `cbd7884505ed34eae3d1dfc0db6a32d98ac059f3`, and are distributed under the MIT License below.
+Exception: `scripts/constant_sites.sh` was written for XcaliburAI (#52) and is not from ECHOLAS.
 
 Changes made for XcaliburAI with no change to the scientific logic:
 
@@ -21,8 +22,8 @@ Changes made for XcaliburAI with no change to the scientific logic:
 - Not imported: the web dashboard, the FastAPI backend, Docker files, and
   `scripts/vcf_generate_fasta.sh` (superseded by `vcf_generate_fasta2.sh`, not used by the pipeline).
 
-Changes to the scientific behaviour (they change which reads, and which bases of them,
-reach the alignment):
+Changes to the scientific behaviour (they change which reads and bases reach the
+alignment, or how the results are computed):
 
 - `modules/trimming_qc.nf` (#81): the fastp paths trim low-quality bases with a 4-base
   sliding window at Q15 (`--cut_tail`; `--cut_right` too, except on `TRIM_SE_BASIC`;
@@ -39,6 +40,12 @@ reach the alignment):
 - `modules/trimming_qc.nf` (#93): `TRIM_PE_CONSERVATIVE` trims at Q15 like the fastp
   paths: `TRAILING:15 SLIDINGWINDOW:4:15 MINLEN:50`, after Franssen et al. 2020. The
   original used `LEADING:20 TRAILING:20 SLIDINGWINDOW:4:20 MINLEN:36`.
+- `modules/pca_phylogeny.nf` (#52): the tree also gets the genome's invariant sites. A new
+  process, `PHYLO_CONSTANT_SITES`, counts the A, C, G and T of the reference outside the
+  alignment columns (`scripts/constant_sites.sh`, new), and `PHYLO_TREE` passes them to
+  IQ-TREE as `-fconst`, so branch lengths are substitutions per genome site. The original
+  ran `GTR+G` on the VCF sites only, which saturated the branch between the clades and left
+  some terminal branches near zero. The model (`GTR+G`), UFBoot and SH-aLRT are unchanged.
 
 ---
 

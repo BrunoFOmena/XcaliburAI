@@ -131,6 +131,32 @@ process PHYLO_MULTIFASTA {
     """
 }
 
+// Invariant sites of the genome, which the SNP-only alignment leaves out (issue #52).
+process PHYLO_CONSTANT_SITES {
+
+    conda "bioconda::bcftools=1.19"
+
+    publishDir "results/phylogeny", mode: 'copy'
+
+    input:
+    tuple path(vcf), path(vcf_index)
+    tuple path(ref), path(index_files)
+    path script_constant
+
+    output:
+    path "constant_sites.txt"
+
+    script:
+    """
+    bash $script_constant $vcf $ref > constant_sites.txt
+    """
+}
+
+// Model (issue #52): GTR+G on the SNP alignment plus the genome's invariant sites, given
+// to IQ-TREE as counts per base (-fconst A,C,G,T). Branch lengths are substitutions per
+// genome site. +ASC is not used: it rejects any column that is constant among the
+// samples (a site where every sample carries the ALT allele), and an alignment of only
+// variable sites without a correction saturates the branches.
 process PHYLO_TREE {
 
     conda "bioconda::iqtree=2.3.6"
@@ -138,6 +164,7 @@ process PHYLO_TREE {
 
     input:
     path multifasta
+    path constant_sites
 
     output:
     path "phylogeny"
@@ -149,6 +176,7 @@ process PHYLO_TREE {
     iqtree \
       -s $multifasta \
       -m GTR+G \
+      -fconst \$(cat $constant_sites) \
       -B 1000 \
       --alrt 1000 \
       -nt AUTO \
@@ -174,6 +202,7 @@ workflow PCA_PHYLOGENY {
     script_fasta  = Channel.fromPath("${projectDir}/scripts/vcf_generate_fasta2.sh")
     script_header = Channel.fromPath("${projectDir}/scripts/fasta_header.adjust.sh")
     script_concat = Channel.fromPath("${projectDir}/scripts/concat_chr.sh")
+    script_constant = Channel.fromPath("${projectDir}/scripts/constant_sites.sh")
 
     ////////////////////////////////////////////////////
     // PCA
@@ -200,7 +229,9 @@ workflow PCA_PHYLOGENY {
 
     multi = PHYLO_MULTIFASTA(concat)
 
-    tree = PHYLO_TREE(multi)
+    constant = PHYLO_CONSTANT_SITES(vcf_phylo, indexed_ref, script_constant)
+
+    tree = PHYLO_TREE(multi, constant)
 
     ////////////////////////////////////////////////////
     // OUTPUT
