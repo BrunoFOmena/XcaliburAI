@@ -258,7 +258,7 @@ def summarize_tree(path: Path) -> dict[str, Any]:
             "unrooted tree; each is listed by its smaller side."
         ),
         # Significant digits, not decimals: lengths are per genome site (#52), so a tree
-        # can total 1e-4 or less and round(..., 4) would report 0.
+        # can total 1e-4 or less, which round(..., 4) reports as 0.0001 or 0 (below 5e-5).
         "total_tree_length": float(f"{total_length:.5g}"),
         "splits": splits[:MAX_LISTED],
         "splits_not_listed": max(0, len(splits) - MAX_LISTED),

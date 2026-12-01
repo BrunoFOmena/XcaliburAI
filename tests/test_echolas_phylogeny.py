@@ -78,8 +78,17 @@ def test_the_tree_gets_the_invariant_sites_and_no_ascertainment_correction():
 
 
 def test_total_length_of_a_tree_per_genome_site_is_not_rounded_to_zero(tmp_path):
-    """Lengths per genome site are tiny (#52): 4 decimals would report this tree as 0."""
+    """Lengths per genome site are tiny (#52): 4 decimals would report this tree as 0.0001
+    (and a smaller one as 0)."""
     tree = tmp_path / "t.treefile"
     tree.write_text("(A:0.0000133,B:0.0000133,(C:0.0000133,D:0.0000133)100/100:0.0000021);\n")
     assert summarize_tree(tree)["total_tree_length"] == pytest.approx(5.53e-5)
+
+
+def test_notice_lists_the_tree_model_as_a_scientific_change():
+    """Every change to ECHOLAS's scientific logic is listed in NOTICE.md (#95)."""
+    notice = (WORKFLOW_DIR / "NOTICE.md").read_text(encoding="utf-8")
+    scientific = notice.split("Changes to the scientific behaviour", 1)[1].split("---", 1)[0]
+    assert "`modules/pca_phylogeny.nf` (#52)" in scientific and "-fconst" in scientific
+    assert "`scripts/constant_sites.sh` was written for XcaliburAI" in notice
 
