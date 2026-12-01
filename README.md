@@ -185,6 +185,16 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md). Pull requests always target `homolog`; 
 Running workflows is supported on **Linux and macOS** only, as Nextflow itself. On Windows, use WSL: there `xcalibur run` and the assistant refuse to execute with a clear error, while `xcalibur plan` and `--dry-run` still work. Ctrl+C (SIGINT) or SIGTERM at any point of a run stops Nextflow and every process it started, marks the run `cancelled` and still writes `run-<id>.json`; pressing Ctrl+C again does not interrupt that cleanup. Processes Nextflow leaves behind when it exits (for example a conda environment still being built after a failure) are stopped too.
 </details>
 
+<details>
+<summary><b>What does cancelling a run not cover?</b></summary>
+
+- **Containers started through a daemon.** Docker (and Podman through its service) runs a task's container outside the run's process group, so xcalibur cannot stop it directly. Nextflow stops its task containers when it gets SIGTERM, but if it has to be killed (it did not exit within 10 s) a container can keep running: check `docker ps` after cancelling a `-profile docker` run. This was already the case before cancellation became robust (#20).
+- **A stop request while the engine version is read.** Before a run starts, xcalibur runs `nextflow -version` (a JVM start-up) with the cancel handler already installed. A Ctrl+C in the terminal also stops that command, so it returns at once; a signal sent only to xcalibur (`kill`, `docker stop`, a supervisor's SIGTERM) is honoured when the command returns (at most 30 s). Either way the run ends `cancelled` without starting Nextflow.
+- **Zombies.** On Linux, processes of the run that already exited but were not reaped do not make xcalibur wait (a process whose main thread exited while other threads run still counts as running and is stopped). When xcalibur runs as PID 1 in a container, nothing reaps them: start the container with an init (`docker run --init`, or tini). On macOS they count until launchd reaps them, so the end of a run may wait up to 5 s.
+- **Threads.** Signals cancel a run only when `NextflowEngine.run` is called from the main thread; code that runs workflows in other threads has to stop them itself.
+- **Disk space.** With the default (conda) profile each run builds its tool environments under the run's `work/` directory, unless `NXF_CONDA_CACHEDIR` points to a shared cache: keep a few GB free in the workspace (a 3.9 GB `/tmp` on tmpfs filled up during one ECHOLAS run).
+</details>
+
 <br/>
 
 # 🌿 Branching & Versioning

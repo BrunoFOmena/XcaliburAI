@@ -315,16 +315,87 @@ def test_profile_overrides_the_manifest_default(tmp_path):
 # -- cancellation lifecycle (#20) --------------------------------------------------------
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="posix signals")
+linux_proc = pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="reads /proc")
+
+
+class StraySignal(Exception):
+    """A SIGINT/SIGTERM that no run handler took: the test fails, the session goes on."""
+
+
+@pytest.fixture(autouse=True)
+def stray_signal_guard():
+    """Tests here send SIGINT to pytest itself. If a regression leaves a signal to the
+    previous handler, Python's default would stop the whole session (KeyboardInterrupt)
+    or kill it (SIGTERM); this handler turns it into an exception in that test (#56)."""
+    if sys.platform == "win32" or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def guard(signum, frame):
+        raise StraySignal(f"{signal.Signals(signum).name} reached the test's own handler")
+
+    previous = {sig: signal.signal(sig, guard) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
+def _stat(path: Path) -> tuple[bytes, int, int] | None:
+    """(state, pgrp, num_threads) from a /proc/<pid>/stat, read as bytes and independently
+    of the engine; None if the process is gone."""
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    fields = data[data.rfind(b")") + 1 :].split()
+    if len(fields) < 18:
+        return None
+    return fields[0], int(fields[2]), int(fields[17])
+
+
+def _running(state: bytes, threads: int) -> bool:
+    """Not a zombie, or a zombie main thread whose other threads still run."""
+    return state not in (b"Z", b"X") or threads > 1
+
+
+def process_stopped(pid: int, timeout: float = 5.0) -> bool:
+    """True once ``pid`` has exited. A zombie counts as exited: who reaps an orphan (init,
+    a subreaper, or nobody when the tests run as PID 1 in a container) is not up to
+    xcalibur. Without /proc (macOS) an exited orphan is seen only once launchd reaps it."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if Path("/proc/self/stat").exists():
+            info = _stat(Path(f"/proc/{pid}/stat"))
+            if info is None or not _running(info[0], info[2]):
+                return True
+        else:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return True
+        time.sleep(0.05)
+    return False
 
 
 def group_is_gone(pgid: int, timeout: float = 5.0) -> bool:
-    """True once no process (Nextflow or a child it started) is left in the group."""
+    """True once no process (Nextflow or a child it started) is left running in the group.
+
+    On Linux a zombie is not counted: an orphan the run stopped is reaped by init or a
+    subreaper, or by nobody when the tests run as PID 1 (#56). Without /proc (macOS) the
+    group must disappear, which relies on launchd reaping the orphans."""
     deadline = time.time() + timeout
     while time.time() < deadline:
-        try:
-            os.killpg(pgid, 0)
-        except ProcessLookupError:
-            return True
+        if Path("/proc/self/stat").exists():
+            infos = (_stat(path) for path in Path("/proc").glob("[0-9]*/stat"))
+            if not any(i and i[1] == pgid and _running(i[0], i[2]) for i in infos):
+                return True
+        else:
+            try:
+                os.killpg(pgid, 0)
+            except ProcessLookupError:
+                return True
         time.sleep(0.05)
     return False
 
@@ -409,11 +480,12 @@ def test_unexpected_error_while_waiting_still_stops_the_group(tmp_path, monkeypa
 @posix_only
 def test_processes_left_behind_by_nextflow_are_stopped(tmp_path, monkeypatch):
     """Nextflow can fail and exit while a task it started (a conda build) still runs."""
-    started = track_start(monkeypatch, interrupt=False)
     result = NextflowEngine(fake_nextflow(tmp_path)).run(spec(tmp_path, params={"leak": True}))
     assert result.status == "failed" and result.returncode == 1
-    assert "left " in result.log_path.read_text()
-    assert group_is_gone(started[0], timeout=1.0)
+    log = result.log_path.read_text().splitlines()
+    left = next(line for line in log if line.startswith("left "))
+    # The orphan was stopped; whether something reaped it afterwards is not checked (#56).
+    assert process_stopped(int(left.split()[1]), timeout=1.0)
 
 
 def test_platform_without_process_groups_gets_a_clear_error(tmp_path, monkeypatch):
@@ -424,3 +496,154 @@ def test_platform_without_process_groups_gets_a_clear_error(tmp_path, monkeypatc
     # Planning does not need process groups.
     planned = RunSpec(plugin=make_plugin(), params={}, workspace=Workspace(tmp_path / "ws"))
     assert NextflowEngine("nextflow").run(planned).status == "planned"
+
+
+# -- process-group sweep and signal tests (#56) ------------------------------------------
+
+@linux_proc
+def test_a_group_left_with_only_zombies_is_not_waited_for():
+    """A zombie keeps killpg(pgid, 0) working until it is reaped; the sweep must not wait
+    5 s for it (xcalibur as PID 1 in a container without an init never reaps it)."""
+    proc = subprocess.Popen(["sh", "-c", "exit 0"], start_new_session=True)
+    try:
+        assert process_stopped(proc.pid)  # exited, not reaped: a zombie
+        os.killpg(proc.pid, 0)  # what the old check saw: the group still "exists"
+        assert nextflow._group_alive(proc) is False
+        started = time.monotonic()
+        nextflow._sweep_group(proc)
+        assert time.monotonic() - started < 1
+    finally:
+        proc.wait()
+
+
+@linux_proc
+def test_a_live_member_keeps_the_group_alive():
+    proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    try:
+        assert nextflow._group_alive(proc) is True
+    finally:
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
+
+
+def test_a_group_we_may_not_signal_is_not_waited_for(monkeypatch):
+    """A PermissionError means the group id now belongs to another user's processes."""
+
+    def killpg(pgid, sig):
+        raise PermissionError
+
+    class Proc:
+        pid = 12345
+
+    monkeypatch.setattr(nextflow.os, "killpg", killpg, raising=False)
+    assert nextflow._group_alive(Proc()) is False
+    started = time.monotonic()
+    nextflow._sweep_group(Proc())
+    assert time.monotonic() - started < 1
+
+
+def fake_proc(tmp_path: Path, self_pid: int | None = None) -> Path:
+    root = tmp_path / "proc"
+    root.mkdir()
+    (root / "self").symlink_to(str(os.getpid() if self_pid is None else self_pid))
+    return root
+
+
+def fake_member(root: Path, pid: int, comm: str, state: str, pgrp: int, threads=1) -> None:
+    # Fields after "(comm)": state ppid pgrp session tty_nr ... num_threads is the 18th.
+    rest = " ".join(["0"] * 13)
+    (root / str(pid)).mkdir()
+    (root / str(pid) / "stat").write_bytes(
+        f"{pid} ({comm}) {state} 1 {pgrp} {pgrp} {rest} {threads} 0 0\n".encode()
+    )
+
+
+def test_group_members_are_read_from_proc(tmp_path):
+    root = fake_proc(tmp_path)
+    fake_member(root, 10, "nf (b) x", "Z", 77)  # comm with spaces and parentheses
+    fake_member(root, 11, "other", "S", 78)
+    assert nextflow._group_has_live_member(77, str(root)) is False
+    fake_member(root, 12, "sleep", "S", 77)
+    assert nextflow._group_has_live_member(77, str(root)) is True
+    assert nextflow._group_has_live_member(99, str(root)) is False
+    (root / "self").unlink()  # not a procfs
+    assert nextflow._group_has_live_member(77, str(root)) is None
+    assert nextflow._group_has_live_member(77, str(tmp_path / "missing")) is None
+
+
+def test_a_zombie_main_thread_with_live_threads_counts_as_live(tmp_path):
+    root = fake_proc(tmp_path)
+    fake_member(root, 10, "java", "Z", 77, threads=3)
+    assert nextflow._group_has_live_member(77, str(root)) is True
+
+
+def test_a_proc_of_another_pid_namespace_is_not_used(tmp_path):
+    """Its group ids would not be ours: fall back to killpg."""
+    root = fake_proc(tmp_path, self_pid=os.getpid() + 1)
+    fake_member(root, 10, "sleep", "S", 77)
+    assert nextflow._group_has_live_member(77, str(root)) is None
+
+
+def test_comm_that_is_not_utf8_does_not_break_the_helpers(tmp_path):
+    root = tmp_path / "1"
+    root.mkdir()
+    (root / "stat").write_bytes(b"1 (\xff\xfe x) S 0 5 5 " + b"0 " * 13 + b"2 0 0\n")
+    assert _stat(root / "stat") == (b"S", 5, 2)
+
+
+@linux_proc
+def test_a_process_whose_main_thread_exited_is_still_stopped():
+    """Linux shows such a process as a zombie while its other threads run (audit of
+    #113): the sweep must still stop it, as the killpg check did."""
+    code = (
+        "import ctypes, threading, time\n"
+        "threading.Thread(target=time.sleep, args=(30,)).start()\n"
+        "ctypes.CDLL(None).pthread_exit(None)\n"
+    )
+    proc = subprocess.Popen([sys.executable, "-c", code], start_new_session=True)
+    try:
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            info = _stat(Path(f"/proc/{proc.pid}/stat"))
+            if info and info[0] == b"Z" and info[2] > 1:
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("the main thread did not exit while another thread ran")
+        assert nextflow._group_alive(proc) is True
+        nextflow._sweep_group(proc)
+        assert proc.wait(timeout=5) == -signal.SIGTERM
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+
+
+@linux_proc
+def test_the_sweep_signals_the_group_even_when_proc_sees_no_live_member(monkeypatch):
+    """A member forked after the /proc listing is not seen: it still gets SIGTERM."""
+    proc = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    try:
+        monkeypatch.setattr(nextflow, "_group_has_live_member", lambda pgid: False)
+        nextflow._sweep_group(proc)
+        assert proc.wait(timeout=5) == -signal.SIGTERM
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+
+
+@posix_only
+def test_a_stray_signal_fails_only_the_test(tmp_path, monkeypatch):
+    """Simulated regression: the run installs no handlers. The guard turns the Ctrl+C
+    into a failure of this test instead of a KeyboardInterrupt that stops the session."""
+    monkeypatch.setattr(nextflow._CancelRequest, "__enter__", lambda self: self)
+    engine = NextflowEngine(fake_nextflow(tmp_path))
+
+    def version():
+        os.kill(os.getpid(), signal.SIGINT)
+        return "version 24.04.0"
+
+    monkeypatch.setattr(engine, "version", version)
+    with pytest.raises(StraySignal, match="SIGINT"):
+        engine.run(spec(tmp_path))
