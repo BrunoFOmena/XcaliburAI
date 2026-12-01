@@ -26,7 +26,6 @@ version_of() {
         plink)       plink --version ;;
         r-base)      Rscript -e 'cat(as.character(getRversion()))' ;;
         r-ggplot2)   Rscript -e 'cat(as.character(packageVersion("ggplot2")))' ;;
-        r-readr)     Rscript -e 'cat(as.character(packageVersion("readr")))' ;;
         r-dplyr)     Rscript -e 'cat(as.character(packageVersion("dplyr")))' ;;
         unzip)       unzip -v | head -n 1 ;;
         coreutils)   ls --version | head -n 1 ;;

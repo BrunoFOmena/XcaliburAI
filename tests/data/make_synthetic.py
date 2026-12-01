@@ -180,6 +180,36 @@ def _positions(rng: random.Random, n: int) -> list[tuple[str, int]]:
     return taken
 
 
+def _deletion_spot(
+    rng: random.Random,
+    seq: str,
+    contig: str,
+    pos: int,
+    length: int,
+    taken: list[tuple[str, int, int]],
+) -> int:
+    """Anchor (0-based) of a deletion of ``length`` bases at or after ``pos``.
+
+    Moves to a spot where the deletion cannot slide left or right, so its VCF
+    representation is unique and matches what a caller reports after left-alignment.
+    Moving can bring it within MIN_SPACING of another variant or MARGIN of the contig end;
+    then another spot of the contig is drawn. With the default seed the first spot fits,
+    so the dataset stays the same; other seeds may draw again.
+    """
+    while True:
+        while seq[pos] == seq[pos + length] or seq[pos + 1] == seq[pos + length + 1]:
+            pos += 1
+        last = pos + length
+        fits = MARGIN <= pos and last < len(seq) - MARGIN
+        fits = fits and all(
+            c != contig or first - last >= MIN_SPACING or pos - end >= MIN_SPACING
+            for c, first, end in taken
+        )
+        if fits:
+            return pos
+        pos = rng.randrange(MARGIN, len(seq) - MARGIN)
+
+
 def make_variants(rng: random.Random, reference: dict[str, str]) -> list[Variant]:
     groups: list[tuple[str, ...]] = [tuple(CLADES["A"])] * SNPS_PER_CLADE
     groups += [tuple(CLADES["B"])] * SNPS_PER_CLADE
@@ -192,12 +222,12 @@ def make_variants(rng: random.Random, reference: dict[str, str]) -> list[Variant
         ref = reference[contig][pos]
         alt = rng.choice([b for b in "ACGT" if b != ref])
         variants.append(Variant(contig, pos + 1, ref, alt, samples))
+    # Spans (contig, first, last; 0-based) already used, to keep every deletion away.
+    taken = [(contig, pos, pos) for contig, pos in spots[: len(groups)]]
     for (contig, pos), (clade, length) in zip(spots[len(groups) :], INDELS, strict=True):
         seq = reference[contig]
-        # Move to a spot where the deletion cannot slide left or right, so its VCF
-        # representation is unique and matches what a caller reports after left-alignment.
-        while seq[pos] == seq[pos + length] or seq[pos + 1] == seq[pos + length + 1]:
-            pos += 1
+        pos = _deletion_spot(rng, seq, contig, pos, length, taken)
+        taken.append((contig, pos, pos + length))
         # VCF deletion: REF is the anchor base plus the deleted bases, ALT the anchor.
         ref = seq[pos : pos + 1 + length]
         variants.append(Variant(contig, pos + 1, ref, ref[0], tuple(CLADES[clade])))

@@ -125,9 +125,11 @@ def caveats(summary: dict[str, Any]) -> list[dict[str, str]]:
                 f"{tree['unsupported_splits']} of {tree['split_count']} splits are not "
                 "supported (SH-aLRT < 80 or UFBoot < 95): do not present them as groups.")})
         out.append({"code": "branch_lengths", "message": (
-            "The tree is inferred from SNP sites only with GTR+G and no ascertainment "
-            "correction, so branch lengths are inflated and not comparable with genome-wide "
-            "distances (issue #52): interpret the topology and support, not the lengths.")})
+            "Branch lengths are substitutions per genome site: the SNP alignment plus the "
+            "reference's invariant sites (GTR+G with IQ-TREE -fconst, issue #52), so they are "
+            "very small numbers. Every position outside the VCF, filtered or uncovered ones "
+            "included, is taken as identical to the reference, so divergence can be "
+            "underestimated where filtering or low coverage removed sites.")})
     out.append({"code": "ploidy", "message": (
         "Variants were called as diploid (HaplotypeCaller --ploidy 2); Leishmania is "
         "often aneuploid, so heterozygosity and allele balance can be biased.")})

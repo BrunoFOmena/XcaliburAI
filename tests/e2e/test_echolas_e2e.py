@@ -42,6 +42,8 @@ pytestmark = pytest.mark.e2e
 DEFAULT_TIMEOUT = 900  # 15 minutes, the target of issue #11
 GRACE = 60  # seconds xcalibur gets to stop Nextflow after SIGTERM
 MARKER = ".xcalibur-e2e"  # marks a work directory this test may wipe
+# What this test writes in its work directory; anything else there is someone's file.
+OWN = {MARKER, "data", "workspace", "xcalibur.stderr.log"}
 PROFILE = os.environ.get("XCALIBUR_E2E_PROFILE", "test")
 USES_DOCKER = "docker" in PROFILE.split(",")
 
@@ -63,20 +65,38 @@ def _require_tools() -> None:
     pytest.skip(message)
 
 
+def _prepare_workdir(root: Path) -> None:
+    """Make ``root`` an empty work directory for this run, marked as the test's own.
+
+    Only a directory this test created earlier is wiped, never one picked by mistake:
+    it must hold the marker and, at its top level, nothing but what the test writes
+    (``OWN``). Files added there later are someone's, so the directory is refused, not
+    wiped. Only the top level is checked: ``data/`` and ``workspace/`` are the test's own
+    and are wiped with whatever is inside them.
+    """
+    if root.exists() and not root.is_dir():
+        pytest.fail(f"XCALIBUR_E2E_WORKDIR={root} is a file, not a directory; pick a directory")
+    if root.exists() and any(root.iterdir()):
+        if not (root / MARKER).is_file():
+            pytest.fail(f"{root} is not empty and was not created by this test; pick another")
+        extra = sorted(p.name for p in root.iterdir() if p.name not in OWN)
+        if extra:
+            pytest.fail(
+                f"{root} was created by this test but now also holds {', '.join(extra)}; "
+                "move them away or pick another directory"
+            )
+        shutil.rmtree(root)
+    root.mkdir(parents=True, exist_ok=True)
+    (root / MARKER).write_text("created by tests/e2e/test_echolas_e2e.py; safe to delete\n")
+
+
 @pytest.fixture(scope="module")
 def run(tmp_path_factory) -> dict:
     """Generate the data, run the pipeline once and return the paths."""
     _require_tools()
     base = os.environ.get("XCALIBUR_E2E_WORKDIR")
     root = Path(base) if base else tmp_path_factory.mktemp("e2e")
-    marker = root / MARKER
-    if root.exists() and any(root.iterdir()):
-        # Only a directory this test created earlier is wiped, never one picked by mistake.
-        if not marker.is_file():
-            pytest.fail(f"{root} is not empty and was not created by this test; pick another")
-        shutil.rmtree(root)
-    root.mkdir(parents=True, exist_ok=True)
-    marker.write_text("created by tests/e2e/test_echolas_e2e.py; safe to delete\n")
+    _prepare_workdir(root)
     data = root / "data"
     variants = synth.generate(data)
     workspace = root / "workspace"
@@ -249,7 +269,7 @@ def _leaf_sets(newick: str) -> tuple[set[str], list[set[str]]]:
             clade = stack.pop()
             clades.append(clade)
             stack[-1] |= clade
-        elif token != ",":
+        elif token != "," and token.strip():  # spaces between tokens are not leaves
             stack[-1].add(token.strip().strip("'"))
     return stack[0], clades
 
@@ -262,3 +282,29 @@ def test_tree_has_every_sample_and_both_clades(run):
     splits = clades + [leaves - c for c in clades]
     for clade, members in synth.CLADES.items():
         assert set(members) in splits, f"clade {clade} is not a split of: {tree.read_text()}"
+
+
+def _leaf_lengths(newick: str) -> dict[str, float]:
+    """Length of each leaf's terminal branch in a Newick tree."""
+    return {
+        name.strip().strip("'"): float(length)
+        for name, length in re.findall(r"[(,]\s*([^(),:;]+):([0-9.eE+-]+)", newick)
+    }
+
+
+def test_private_snps_give_terminal_branches_of_the_same_order(run):
+    """Issue #52: without the invariant sites, a sample with a private SNP could get a
+    terminal branch near zero (about 2e-6 against 0.04 for the others)."""
+    tree = _find(run["run_dir"], "results/phylogeny/tree/**/strain_tree.treefile").read_text()
+    lengths = _leaf_lengths(tree)
+    private = {
+        v.samples[0]
+        for v in run["variants"]
+        if v.kind == "snp" and len(v.samples) == 1
+    }
+    assert private, "the synthetic dataset has no private SNP"
+    terminal = {s: lengths[s] for s in private}
+    assert min(terminal.values()) > 1e-5, f"a private SNP got no terminal branch: {tree}"
+    assert max(terminal.values()) / min(terminal.values()) < 10, f"branches differ: {tree}"
+    constant = _find(run["run_dir"], "results/phylogeny/constant_sites.txt").read_text()
+    assert sum(int(n) for n in constant.split(",")) > len(run["variants"])
