@@ -1,11 +1,16 @@
-"""ECHOLAS reproducible environment (issue #4): pins, locks, image and profile agree."""
+"""ECHOLAS reproducible environment (issue #4): pins, locks, image and profile agree;
+the image is published on each release with its base pinned by digest (#71)."""
 
 import re
+import shutil
+import subprocess
 import tomllib
 from pathlib import Path
 
+import pytest
 import yaml
 
+from xcalibur.version import __version__
 from xcalibur_echolas import plugin
 
 PKG = Path(__file__).resolve().parents[1] / "packages" / "xcalibur-echolas"
@@ -117,3 +122,90 @@ def test_environment_files_ship_with_the_package():
     data = tomllib.loads((PKG / "pyproject.toml").read_text(encoding="utf-8"))
     globs = data["tool"]["setuptools"]["package-data"]["xcalibur_echolas"]
     assert "workflow/**/*" in globs  # covers workflow/envs/*
+
+
+# -- #71: the base pinned by digest, the image published on each release -----------------
+
+ROOT = Path(__file__).resolve().parents[1]
+RELEASE = ROOT / ".github" / "workflows" / "release-image.yml"
+META = ROOT / ".github" / "scripts" / "release-image-meta.sh"
+needs_bash = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+
+
+def test_the_base_image_is_pinned_by_digest():
+    dockerfile = (DOCKER / "Dockerfile").read_text(encoding="utf-8")
+    bases = re.findall(r"^FROM\s+(\S+)", dockerfile, re.M)
+    assert len(bases) == 1
+    assert re.fullmatch(r"mambaorg/micromamba:[\w.-]+@sha256:[0-9a-f]{64}", bases[0]), bases[0]
+
+
+def test_the_image_names_its_version_commit_and_repository():
+    dockerfile = (DOCKER / "Dockerfile").read_text(encoding="utf-8")
+    for label, value in [
+        ("source", '"https://github.com/BrunoFOmena/XcaliburAI"'),
+        ("version", '"${VERSION}"'),
+        ("revision", '"${REVISION}"'),
+    ]:
+        assert f"org.opencontainers.image.{label}={value}" in dockerfile
+
+
+def test_releases_publish_the_image_the_pipeline_asks_for():
+    workflow = yaml.safe_load(RELEASE.read_text(encoding="utf-8"))
+    triggers = workflow.get("on", workflow.get(True))  # PyYAML reads the key `on` as True
+    assert set(triggers) == {"release", "workflow_dispatch"}  # never a push or a PR
+    assert triggers["release"] == {"types": ["published"]}
+    assert workflow["permissions"] == {"contents": "write", "packages": "write"}
+    steps = workflow["jobs"]["publish"]["steps"]
+    uses = {step["uses"].split("@")[0]: step for step in steps if "uses" in step}
+    assert uses["docker/login-action"]["with"]["registry"] == IMAGE.split("/")[0]
+    build = uses["docker/build-push-action"]["with"]
+    assert build["push"] is True and "cache-from" not in build
+    assert build["file"] == "packages/xcalibur-echolas/docker/Dockerfile"
+    assert build["tags"] == "${{ steps.meta.outputs.image }}"
+    assert "VERSION=${{ steps.meta.outputs.version }}" in build["build-args"]
+    script = "\n".join(step.get("run", "") for step in steps)
+    assert 'release-image-meta.sh "$TAG"' in script
+    assert "git merge-base --is-ancestor HEAD origin/main" in script
+    assert "check-tools.sh" in script and "gh release edit" in script
+
+
+def meta(tag: str, root: Path = ROOT) -> subprocess.CompletedProcess:
+    return subprocess.run(  # noqa: S603 - fixed script, test arguments
+        ["bash", str(META), tag], cwd=root, capture_output=True, text=True
+    )
+
+
+@needs_bash
+def test_release_meta_gives_the_manifest_image_for_the_package_version():
+    result = meta(f"v{__version__}")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"version={__version__}\nimage={IMAGE}:{__version__}\n"
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    "tag", [__version__, "v1.2", "v1.2.3-rc.1", "vX.Y.Z", f"v{__version__}\nimage=x:1", ""]
+)
+def test_release_meta_refuses_a_tag_that_is_not_a_version(tag):
+    result = meta(tag)
+    assert result.returncode != 0 and result.stdout == ""
+
+
+@needs_bash
+def test_release_meta_refuses_a_version_the_package_does_not_have():
+    major = int(__version__.split(".")[0])
+    result = meta(f"v{major + 1}.0.0")
+    assert result.returncode == 1 and result.stdout == ""
+    assert "src/xcalibur/version.py says" in result.stderr
+
+
+@needs_bash
+def test_release_meta_refuses_a_manifest_image_with_another_tag(tmp_path):
+    for relative in ("src/xcalibur/version.py",
+                     "packages/xcalibur-echolas/src/xcalibur_echolas/manifest.yaml"):
+        (tmp_path / relative).parent.mkdir(parents=True)
+        shutil.copy(ROOT / relative, tmp_path / relative)
+    manifest = tmp_path / "packages/xcalibur-echolas/src/xcalibur_echolas/manifest.yaml"
+    manifest.write_text(manifest.read_text().replace(f"{IMAGE}:{__version__}", f"{IMAGE}:9.9.9"))
+    result = meta(f"v{__version__}", root=tmp_path)
+    assert result.returncode == 1 and "is not tagged" in result.stderr

@@ -48,6 +48,7 @@ A versão vive em **um só lugar**: [`src/xcalibur/version.py`](../src/xcalibur/
 2. Mova as entradas de `Unreleased` para uma nova seção `## [X.Y.Z] - AAAA-MM-DD` no [CHANGELOG](../CHANGELOG.md).
 3. Abra o PR para `homolog`; após aprovação, merge e teste, abra o PR `homolog` → `main` e faça o merge com merge commit (ver [CONTRIBUTING](../CONTRIBUTING.md)).
 4. Com o merge em `main`, crie a tag anotada `vX.Y.Z` nesse commit e publique o release no GitHub.
+5. Publicar o release dispara o workflow `release-image`, que constrói a imagem do ECHOLAS a partir da tag e a envia como `ghcr.io/brunofomena/xcalibur-echolas:X.Y.Z` (a tag precisa estar na `main` e bater com `version.py` e com a imagem do `manifest.yaml`). Confira que o job terminou e que as notas do release ganharam a linha `Image: ...@sha256:...`. Na primeira publicação, o pacote nasce privado: torne-o público em *Package settings → Change visibility* (uma vez só).
 
 Tags são sempre criadas a partir da `main` e nunca movidas ou apagadas.
 
