@@ -132,3 +132,41 @@ def test_one_conservative_pair_reads_into_the_adapter(tmp_path):
         tails = sum(adapter[:10] in r for r in reads[normal:]) / (len(reads) - normal)
         assert tails > 0.9  # read errors can hit the 10 bases looked for
         assert not any(adapter[:20] in r for r in reads[:normal])
+
+
+def _too_close(variants) -> list[str]:
+    """Variants within MARGIN of a contig end or MIN_SPACING of another (a deletion spans
+    its REF)."""
+    problems = []
+    spans = [(v.contig, v.pos - 1, v.pos - 1 + len(v.ref) - 1, v) for v in variants]
+    for contig, first, last, v in spans:
+        if first < synth.MARGIN or last >= synth.CONTIGS[contig] - synth.MARGIN:
+            problems.append(f"margin: {v}")
+    for i, (contig, first, last, v) in enumerate(spans):
+        for other_contig, other_first, other_last, w in spans[i + 1 :]:
+            gap = max(other_first - last, first - other_last)
+            if contig == other_contig and gap < synth.MIN_SPACING:
+                problems.append(f"spacing: {v} / {w}")
+    return problems
+
+
+def test_variants_keep_their_spacing_for_any_seed():
+    """Moving a deletion to an unambiguous spot used to bring it next to another variant
+    for about 7% of the seeds (#51); the spot is drawn again then."""
+    for seed in range(400):
+        rng = synth.random.Random(seed)
+        reference = synth.make_reference(rng)
+        variants = synth.make_variants(rng, reference)
+        assert len(variants) == len(synth.SAMPLES) + 2 * synth.SNPS_PER_CLADE + 5
+        assert not _too_close(variants), (seed, _too_close(variants))
+
+
+def test_another_seed_gives_its_own_consistent_dataset(tmp_path):
+    seed = 2  # one of the seeds whose deletion used to land too close to a SNP
+    variants = synth.generate(tmp_path / "a", seed=seed)
+    again = synth.generate(tmp_path / "b", seed=seed)
+    assert variants == again and _digest(tmp_path / "a") == _digest(tmp_path / "b")
+    assert not _too_close(variants)
+    assert (tmp_path / "a" / "truth.tsv").read_text() != (
+        DATA_DIR / "synthetic_truth.tsv"
+    ).read_text()

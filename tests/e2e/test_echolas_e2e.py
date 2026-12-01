@@ -42,6 +42,8 @@ pytestmark = pytest.mark.e2e
 DEFAULT_TIMEOUT = 900  # 15 minutes, the target of issue #11
 GRACE = 60  # seconds xcalibur gets to stop Nextflow after SIGTERM
 MARKER = ".xcalibur-e2e"  # marks a work directory this test may wipe
+# What this test writes in its work directory; anything else there is someone's file.
+OWN = {MARKER, "data", "workspace", "xcalibur.stderr.log"}
 PROFILE = os.environ.get("XCALIBUR_E2E_PROFILE", "test")
 USES_DOCKER = "docker" in PROFILE.split(",")
 
@@ -63,20 +65,38 @@ def _require_tools() -> None:
     pytest.skip(message)
 
 
+def _prepare_workdir(root: Path) -> None:
+    """Make ``root`` an empty work directory for this run, marked as the test's own.
+
+    Only a directory this test created earlier is wiped, never one picked by mistake:
+    it must hold the marker and, at its top level, nothing but what the test writes
+    (``OWN``). Files added there later are someone's, so the directory is refused, not
+    wiped. Only the top level is checked: ``data/`` and ``workspace/`` are the test's own
+    and are wiped with whatever is inside them.
+    """
+    if root.exists() and not root.is_dir():
+        pytest.fail(f"XCALIBUR_E2E_WORKDIR={root} is a file, not a directory; pick a directory")
+    if root.exists() and any(root.iterdir()):
+        if not (root / MARKER).is_file():
+            pytest.fail(f"{root} is not empty and was not created by this test; pick another")
+        extra = sorted(p.name for p in root.iterdir() if p.name not in OWN)
+        if extra:
+            pytest.fail(
+                f"{root} was created by this test but now also holds {', '.join(extra)}; "
+                "move them away or pick another directory"
+            )
+        shutil.rmtree(root)
+    root.mkdir(parents=True, exist_ok=True)
+    (root / MARKER).write_text("created by tests/e2e/test_echolas_e2e.py; safe to delete\n")
+
+
 @pytest.fixture(scope="module")
 def run(tmp_path_factory) -> dict:
     """Generate the data, run the pipeline once and return the paths."""
     _require_tools()
     base = os.environ.get("XCALIBUR_E2E_WORKDIR")
     root = Path(base) if base else tmp_path_factory.mktemp("e2e")
-    marker = root / MARKER
-    if root.exists() and any(root.iterdir()):
-        # Only a directory this test created earlier is wiped, never one picked by mistake.
-        if not marker.is_file():
-            pytest.fail(f"{root} is not empty and was not created by this test; pick another")
-        shutil.rmtree(root)
-    root.mkdir(parents=True, exist_ok=True)
-    marker.write_text("created by tests/e2e/test_echolas_e2e.py; safe to delete\n")
+    _prepare_workdir(root)
     data = root / "data"
     variants = synth.generate(data)
     workspace = root / "workspace"
@@ -249,7 +269,7 @@ def _leaf_sets(newick: str) -> tuple[set[str], list[set[str]]]:
             clade = stack.pop()
             clades.append(clade)
             stack[-1] |= clade
-        elif token != ",":
+        elif token != "," and token.strip():  # spaces between tokens are not leaves
             stack[-1].add(token.strip().strip("'"))
     return stack[0], clades
 

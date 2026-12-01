@@ -4,6 +4,7 @@ import inspect
 import json
 import sys
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from xcalibur.agents.core_tools import (
     RunArgs,
     RunIdArgs,
     build_tool_registry,
+    plan_run,
     read_results,
     run_pipeline,
 )
@@ -23,6 +25,7 @@ from xcalibur.agents.session import Session
 from xcalibur.agents.supervisor import LLMRouter, Supervisor
 from xcalibur.agents.tools import Tool, ToolContext, ToolError, ToolInput, ToolRegistry
 from xcalibur.execution.base import RunResult, RunSpec
+from xcalibur.execution.nextflow import NextflowEngine
 from xcalibur.llm.base import Completion, ToolCall
 from xcalibur.llm.errors import LLMConnectionError
 from xcalibur.llm.fake import FakeProvider, tool_call
@@ -1030,3 +1033,50 @@ def test_ctrl_c_before_the_next_call_does_not_inherit_the_previous_state(env, tm
         ("c1", "ok", "approved"),
         ("c2", "interrupted", None),
     ]
+
+
+# -- profile through the tools (#51) ------------------------------------------------------
+
+
+class RecordingNextflow(NextflowEngine):
+    """The real command builder; ``run`` only records the spec it got."""
+
+    def __init__(self):
+        super().__init__("nextflow")
+        self.specs: list[RunSpec] = []
+
+    def run(self, spec):
+        if spec.dry_run:
+            return super().run(spec)
+        self.specs.append(spec)
+        return RunResult(spec.run_id, "succeeded", self.build_command(spec), 0)
+
+
+def profile_of(command: list[str]) -> str | None:
+    return command[command.index("-profile") + 1] if "-profile" in command else None
+
+
+@pytest.mark.parametrize(
+    "manifest_profile, requested, expected",
+    [(None, None, None), ("standard", None, "standard"), ("standard", "test,docker", "test,docker"),
+     (None, "test", "test")],
+)
+def test_profile_reaches_plan_and_run_through_the_tools(
+    env, manifest_profile, requested, expected
+):
+    domains, workspace, _, _ = env
+    domains.get("demo").manifest.workflow.profile = manifest_profile
+    engine = RecordingNextflow()
+    context = ToolContext(domains=domains, workspace=workspace, engine=engine)
+    args = RunArgs(**RUN_ARGS, run_id="p1", **({"profile": requested} if requested else {}))
+    plan = plan_run(args, context)
+    assert plan["profile"] == expected and profile_of(plan["command"]) == expected
+    result = run_pipeline(args, replace(context, approved_plan=plan))
+    assert result["status"] == "succeeded"
+    assert engine.specs[0].profile == requested
+    assert profile_of(result["command"]) == expected
+
+
+def test_an_invalid_profile_is_rejected_before_anything_runs():
+    with pytest.raises(ValueError, match="profile"):
+        RunArgs(**RUN_ARGS, profile="-resume")
