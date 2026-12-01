@@ -53,63 +53,46 @@ done
 # Constrói sequências SNP
 ##############################
 
+# Cada genótipo vira uma base (issue #123, mudança em relação ao ECHOLAS original):
+#   homozigoto (0/0, 1/1, 2/2...) -> a base do alelo;
+#   heterozigoto (0/1, 1/2...)    -> o código IUPAC dos dois alelos (A/G -> R, C/T -> Y...),
+#                                    que o IQ-TREE trata como ambiguidade;
+#   ausente ou parcial (./., ./1) -> N, assim como alelos que não são uma base A/C/G/T.
+# O original escrevia o ALT para 0/1, o que deixava um heterozigoto idêntico a um
+# homozigoto alternativo naquela coluna.
 awk -v outdir="$OUTDIR" '
 BEGIN{
     OFS="\t"
+    iupac["AG"]="R"; iupac["CT"]="Y"; iupac["CG"]="S"
+    iupac["AT"]="W"; iupac["GT"]="K"; iupac["AC"]="M"
+}
+
+function base_of(index_, ref, alts){
+    if(index_ == "0") return ref
+    if(index_ ~ /^[1-9][0-9]*$/ && (index_ in alts)) return alts[index_]
+    return ""
+}
+
+function code(gt, ref, alts,    parts, n, a, b){
+    n = split(gt, parts, /[\/|]/)
+    if(n != 2) return "N"
+    a = toupper(base_of(parts[1], ref, alts))
+    b = toupper(base_of(parts[2], ref, alts))
+    if(a !~ /^[ACGT]$/ || b !~ /^[ACGT]$/) return "N"
+    if(a == b) return a
+    return (a < b) ? iupac[a b] : iupac[b a]
 }
 
 {
-
     ref=$3
 
     split($4,alts,",")
 
     for(i=5;i<=NF;i++){
 
-        gt=$i
-
-        allele="N"
-
-        if(gt=="0/0" || gt=="0|0"){
-
-            allele=ref
-
-        }
-
-        else if(gt=="1/1" || gt=="1|1"){
-
-            allele=alts[1]
-
-        }
-
-        else if(gt=="2/2" || gt=="2|2"){
-
-            allele=alts[2]
-
-        }
-
-        else if(gt=="3/3" || gt=="3|3"){
-
-            allele=alts[3]
-
-        }
-
-        else if(gt=="0/1" || gt=="1/0" ||
-                gt=="0|1" || gt=="1|0"){
-
-            allele=alts[1]
-
-        }
-
-        else if(gt=="./." || gt==".|."){
-
-            allele="N"
-
-        }
-
         sample=i-4
 
-        printf "%s", allele >> outdir"/seq_"sample
+        printf "%s", code($i, ref, alts) >> outdir"/seq_"sample
 
     }
 
