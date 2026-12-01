@@ -24,6 +24,17 @@ The conservative path uses the same Q15 thresholds, as Trimmomatic options: they
 
 The conservative path keeps both mates of a pair that reads into the adapter (`keepBothReads`, the `:2:True` of `ILLUMINACLIP`, #92). Without it, Trimmomatic keeps only R1 in palindrome mode and writes it to the unpaired output, which the pipeline does not use, so samples with short inserts lost those pairs: 28% of them in the benchmark of #83.
 
+## SNPs of the PCA and the tree
+
+Both start from the biallelic SNPs of the joint VCF (`strain_snps_filtered.vcf.gz`). A site under QUAL 30 is dropped. A genotype under depth 10 becomes missing (`./.`), and the site stays for the other samples (#124); the original dropped the site for every sample, so one poorly covered sample erased a SNP from the whole cohort. A site whose ALT carriers were all masked is dropped. Then:
+
+| VCF | Keeps a site when |
+|---|---|
+| PCA (`strain_snps_Fpca.vcf.gz`) | at most 10% of the genotypes are missing |
+| Tree (`strain_snps_Fphylo.vcf.gz`) | at least one sample is homozygous ALT (`1/1`) and at most 20% of the genotypes are missing |
+
+The tree leaves out sites with heterozygous calls only: in mostly clonal *Leishmania* they are often mapping artefacts (paralogues, collapsed repeats). The 20% limit lets one sample be missing in cohorts of 5 to 9; maximum-likelihood trees tolerate moderate missing data (Wiens & Morrill 2011, Syst Biol 60:719). Masked genotypes enter the alignment as `N`, and PLINK fills missing genotypes with the mean for the PCA.
+
 ## Phylogeny model
 
 The tree (`results/phylogeny/tree/phylogeny/strain_tree.treefile`) is a maximum-likelihood tree from IQ-TREE 2.3.6 with **`GTR+G`**, 1000 ultrafast bootstraps (UFBoot) and 1000 SH-aLRT replicates. The alignment (`strain_snps_multialignment.fasta`) has one column per site of the phylogeny VCF (`strain_snps_Fphylo.vcf.gz`), so it holds almost only variable sites. The rest of the genome is given to IQ-TREE as **invariant sites**: `PHYLO_CONSTANT_SITES` counts the A, C, G and T of the reference outside those columns (`results/phylogeny/constant_sites.txt`, passed as `-fconst A,C,G,T`). Branch lengths are therefore **substitutions per genome site**: a sample with one private SNP in a 32 Mb *Leishmania* genome gets a terminal branch of about 3e-8, and `read_tree` reports the total length with significant digits so it does not round to 0.
