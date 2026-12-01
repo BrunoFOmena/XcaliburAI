@@ -11,6 +11,7 @@ import pytest
 from xcalibur import cli
 from xcalibur.agents.confirmation import ConfirmationRequest
 from xcalibur.chat import ChatApp
+from xcalibur.llm.base import ProviderConfig
 from xcalibur.llm.fake import FakeProvider, tool_call
 from xcalibur.manifest import DomainManifest
 from xcalibur.registry import DomainPlugin, DomainRegistry
@@ -603,3 +604,37 @@ def test_profile_reaches_the_command_and_is_validated(env, capsys):
     # "--profile=VALUE" so argparse hands even "-resume" to the profile validation.
     for bad in ("x; rm -rf /", "-resume", "test,-x", "test,", ""):
         assert cli.main(["plan", "demo", f"--profile={bad}"]) == 2, bad
+
+
+def test_chat_refuses_a_configuration_with_control_characters(env, chat, capsys):
+    # #73: an untrusted workspace file cannot send escape codes to the terminal.
+    (env["ws"] / "xcalibur.yaml").write_text(
+        'llm:\n  provider: anthropic\n  model: "a\\e]0;owned\\ab"\n'
+    )
+    code, provider, prompts = chat([], ["/status"])
+    assert code == 2 and provider.calls == [] and prompts == []
+    captured = capsys.readouterr()
+    assert "'model' must not contain control or invisible characters" in captured.err
+    assert "\x1b" not in captured.out + captured.err and "\x07" not in captured.err
+
+
+def test_chat_banner_and_status_escape_a_configuration_built_in_code(env, monkeypatch, capsys):
+    provider = FakeProvider.scripted()
+    provider.config = ProviderConfig("fake‮", "a\x1b[2Jb")
+    monkeypatch.setattr(cli, "create_provider", lambda config: provider)
+    (env["ws"] / "xcalibur.yaml").write_text("llm:\n  provider: anthropic\n  model: m\n")
+    answers = iter(["/status"])
+
+    def fake_input(prompt=""):
+        try:
+            return next(answers)
+        except StopIteration:
+            raise EOFError from None
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    assert cli.main(["chat", "--workspace", str(env["ws"]), "--nextflow", env["nextflow"]]) == 0
+    captured = capsys.readouterr()
+    text = captured.out + captured.err
+    assert "\x1b" not in text and "‮" not in text
+    assert "fake\\u202e · a\\x1b[2Jb · workspace" in text  # banner
+    assert "provider   fake\\u202e" in text and "model      a\\x1b[2Jb" in text  # /status
