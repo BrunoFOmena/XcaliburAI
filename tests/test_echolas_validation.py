@@ -14,6 +14,7 @@ from xcalibur_echolas import plugin
 from xcalibur_echolas.validation import (
     FASTQ_NAME,
     MATE_SUFFIX,
+    _entry_kind,
     parse_fastq_name,
     validate_inputs,
 )
@@ -421,6 +422,48 @@ def test_unreadable_folder_is_an_input_error(tmp_path, capsys, mode):
         assert "Cannot read" in capsys.readouterr().err
     finally:
         inputs["raw_data"].chmod(0o755)
+
+
+# Python 3.14 answers False, without raising, from Path.is_file()/is_dir()/exists() on
+# an entry it cannot stat; the checks must not read that as "no such file" (#135).
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions")
+@pytest.mark.parametrize("mode", [0o000, 0o600])  # no access; read but no search (x)
+def test_input_folder_under_an_unsearchable_folder_is_unreadable(tmp_path, capsys, mode):
+    parent = tmp_path / "locked"
+    parent.mkdir()
+    inputs = make(parent, ["A.fastq.gz"])
+    parent.chmod(mode)
+    try:
+        report = validate_inputs(inputs)
+        assert codes(report) == ["unreadable", "unreadable"]
+        assert {issue.input for issue in report.errors} == {"raw_data", "reference"}
+        assert all("permissions of the folders on its path" in issue.message
+                   for issue in report.errors)
+    finally:
+        parent.chmod(0o755)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_link_loop_is_reported(tmp_path):
+    inputs = make(tmp_path, ["B.fastq.gz"])
+    loop = inputs["raw_data"] / "A.fastq.gz"
+    loop.symlink_to(loop)
+    report = validate_inputs(inputs)
+    assert codes(report) == ["unreadable"]
+    assert report.errors[0].path == loop
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_special_files_are_ignored(tmp_path):
+    inputs = make(tmp_path, ["B.fastq.gz"])
+    os.mkfifo(inputs["raw_data"] / "A.fastq.gz")
+    report = validate_inputs(inputs)
+    assert report.ok
+    assert [s["sample"] for s in report.summary["samples"]] == ["B"]
+
+
+def test_entry_removed_after_the_listing_is_skipped(tmp_path):
+    assert _entry_kind(tmp_path / "gone.fastq.gz") is None
 
 
 def test_run_refuses_invalid_inputs_before_starting(tmp_path, capsys):
