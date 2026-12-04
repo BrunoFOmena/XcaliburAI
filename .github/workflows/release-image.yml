@@ -1,0 +1,91 @@
+name: release-image
+
+# ECHOLAS image on GHCR (issue #71). When a version is released (tag vX.Y.Z on main, see
+# docs/VERSIONING.md), build the image from the tagged commit and push it as
+# ghcr.io/brunofomena/xcalibur-echolas:X.Y.Z, the tag the manifest and the docker profile
+# ask for. The pushed image is checked (every tool at its pinned version) and its digest
+# is added to the release notes. workflow_dispatch publishes an existing release again,
+# for example after a failed run (GitHub offers it only once this file is on main).
+# The build starts from scratch, with no cache shared with PR builds.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: write  # add the image digest to the release notes
+  packages: write  # push to ghcr.io
+
+concurrency:
+  group: release-image-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          fetch-depth: 0
+      - name: Check the tag, the versions and the branch
+        id: meta
+        run: |
+          bash .github/scripts/release-image-meta.sh "$TAG" >> "$GITHUB_OUTPUT"
+          # Versions are tagged on main only (docs/VERSIONING.md): never publish another commit.
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$TAG is not a commit of main"
+            exit 1
+          fi
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push the image
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: packages/xcalibur-echolas
+          file: packages/xcalibur-echolas/docker/Dockerfile
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            REVISION=${{ steps.meta.outputs.revision }}
+          tags: ${{ steps.meta.outputs.image }}
+          push: true
+      - name: Check every tool in the published image
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          ref="${IMAGE%:*}@${DIGEST}"
+          docker pull "$ref"
+          docker run --rm "$ref" bash /opt/echolas/check-tools.sh /opt/echolas/envs
+          echo "Published \`${IMAGE}@${DIGEST}\`" >> "$GITHUB_STEP_SUMMARY"
+      - name: Add the image digest to the release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          IMAGE: ${{ steps.meta.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          # One line per published image; publishing again replaces it.
+          body=$(gh release view "$TAG" --json body --jq .body)  # fails the step if unread
+          notes=$(grep -vF "Image: \`${IMAGE}@" <<< "$body" || true)
+          {
+            if [ -n "$notes" ]; then printf '%s\n\n' "$notes"; fi
+            printf 'Image: `%s@%s`\n' "$IMAGE" "$DIGEST"
+          } > "$RUNNER_TEMP/notes.md"
+          gh release edit "$TAG" --notes-file "$RUNNER_TEMP/notes.md"
