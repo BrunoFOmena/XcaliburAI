@@ -24,7 +24,9 @@ is written, and files are never read whole.
 
 from __future__ import annotations
 
+import errno
 import re
+import stat
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -264,11 +266,20 @@ def _folder(path: Path | None, name: str, what: str, report: InputReport) -> Pat
     if path is None:
         report.error("input_missing", f"Input '{name}' is required: give {what}.", input=name)
         return None
-    if not path.exists():
-        report.error("path_not_found", f"Input '{name}': {path} does not exist.",
-                     input=name, path=path)
+    try:
+        mode = path.stat().st_mode
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+            report.error("path_not_found", f"Input '{name}': {path} does not exist.",
+                         input=name, path=path)
+        else:
+            hint = (" Check the permissions of the folders on its path (each needs "
+                    "execute/search access)." if isinstance(exc, PermissionError) else "")
+            report.error("unreadable",
+                         f"Input '{name}': cannot read {path}: {exc.strerror or exc}.{hint}",
+                         input=name, path=path)
         return None
-    if not path.is_dir():
+    if not stat.S_ISDIR(mode):
         report.error("not_a_directory",
                      f"Input '{name}' must be a folder, but {path} is a file: give {what} "
                      f"(for example {path.parent}).", input=name, path=path)
@@ -291,9 +302,10 @@ def _list_folder(
         for entry in sorted(folder.iterdir()):
             if _hidden(entry):
                 continue
-            if entry.is_dir():
+            kind = _entry_kind(entry)
+            if kind == "dir":
                 subfolders.append(entry)
-            elif entry.is_file() or (entry.is_symlink() and not entry.exists()):
+            elif kind == "file":
                 files.append(entry)
     except OSError as exc:
         report.error("unreadable",
@@ -302,6 +314,31 @@ def _list_folder(
                      input=name, path=folder)
         return None
     return files, subfolders
+
+
+def _entry_kind(entry: Path) -> str | None:
+    """``"dir"``, ``"file"`` (a broken link too, so that it is reported) or ``None``.
+
+    Uses stat/lstat, which raise ``OSError`` (``PermissionError`` in a folder without
+    search permission) on every Python version. ``Path.is_file()``, ``is_dir()`` and
+    ``exists()`` return ``False`` instead on Python 3.14, which would drop every file of
+    such a folder without a word (#135).
+    """
+    try:
+        mode = entry.stat().st_mode
+    except OSError as exc:
+        if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
+            raise
+        # A link to nothing or a link loop, or an entry removed since the listing.
+        try:
+            return "file" if stat.S_ISLNK(entry.lstat().st_mode) else None
+        except FileNotFoundError:
+            return None
+    if stat.S_ISDIR(mode):
+        return "dir"
+    if stat.S_ISREG(mode):
+        return "file"
+    return None
 
 
 def _file_size(file: Path, name: str, report: InputReport) -> int | None:
