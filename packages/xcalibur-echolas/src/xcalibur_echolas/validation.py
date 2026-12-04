@@ -272,6 +272,12 @@ def _folder(path: Path | None, name: str, what: str, report: InputReport) -> Pat
         if exc.errno in (errno.ENOENT, errno.ENOTDIR):
             report.error("path_not_found", f"Input '{name}': {path} does not exist.",
                          input=name, path=path)
+        elif exc.errno == errno.ELOOP:
+            # Same code as before #136, when Path.exists() read a loop as "missing" (#138):
+            # the path leads nowhere. The message says why, so the link can be fixed.
+            report.error("path_not_found",
+                         f"Input '{name}': {path} leads nowhere: it goes through a loop of "
+                         "symbolic links. Fix the link.", input=name, path=path)
         else:
             hint = (" Check the permissions of the folders on its path (each needs "
                     "execute/search access)." if isinstance(exc, PermissionError) else "")
