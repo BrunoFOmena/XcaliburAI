@@ -66,6 +66,9 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 ### Removed
 - Placeholder YAML issue forms, replaced by the standard issue template.
 
+### Security
+- The text settings of `xcalibur.yaml` (`provider`, `model`, `effort`, `api_key_env`, `base_url`) may not contain control or format characters, in any configuration (#73). A file with `model: "a\e[2Jb"` (or `\e]0;title\a`, `\r`, a bidirectional override, a zero-width mark, a line separator) is a clear error, exit 2, that shows the value escaped (`'a\x1b[2Jb'`); before, the value reached the terminal as it was, so an untrusted workspace file could clear the screen, rewrite the `using ...` line of `check-llm` or retitle the window. `xcalibur init` refuses such values before writing, unknown setting names are shown escaped, and `check-llm`, the chat banner and `/status` escape the provider and model even for a configuration built in code. The categories refused are the ones the chat already escapes (`terminal.UNSAFE_CATEGORIES`).
+
 ## [0.0.0] - 2026-11-19
 
 ### Added

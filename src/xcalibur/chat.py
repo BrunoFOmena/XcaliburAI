@@ -205,9 +205,12 @@ class ChatApp:
     def _banner(self) -> None:
         config = self.provider.config
         s = self.style
+        # The configuration refuses control characters on load (#73); escaped here too,
+        # since a provider can also be built in code.
+        name = f"{printable(config.provider)} · {printable(config.model)}"
         self._info(
             f"{s('brand', 'XcaliburAI')} {__version__}  "
-            f"{s('dim', f'{config.provider} · {config.model} · workspace {self.workspace.root}')}"
+            f"{s('dim', f'{name} · workspace {self.workspace.root}')}"
         )
         confirm = "runs need your confirmation" if not self.auto_confirm else "--yes: runs start"
         self._info(s("dim", f"Type /help for commands, /exit to leave; {confirm}."))
@@ -219,8 +222,8 @@ class ChatApp:
         config = self.provider.config
         runs = [r for r in self.session.tool_calls if r.tool == "run_pipeline" and r.status == "ok"]
         lines = [
-            f"provider   {config.provider}",
-            f"model      {config.model}",
+            f"provider   {printable(config.provider)}",
+            f"model      {printable(config.model)}",
         ]
         if self.config_source:
             lines.append(f"config     {self.config_source}")

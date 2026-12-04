@@ -409,3 +409,116 @@ def test_no_replacement_warning_for_a_missing_workspace_file(tmp_path, monkeypat
     assert cli.main(["check-llm", "--workspace", str(empty)]) == 2
     err = capsys.readouterr().err
     assert "No configuration at" in err and "replaces your user configuration" not in err
+
+
+# -- #73: no control characters from the configuration reach the terminal -----------------
+
+UNSAFE_VALUES = [
+    "a\x1b[2Jb",  # ESC: clear the screen
+    "\x1b]0;title\x07",  # OSC: retitle the window, ended by BEL
+    "a\rb",  # carriage return: rewrite the line
+    "a\nb",
+    "a\tb",
+    "a‮b",  # right-to-left override
+    "a​b",  # zero-width space
+    "a b",  # line separator
+    "a﻿b",
+]
+
+
+def _write_llm(path, **settings):
+    data = {"provider": "anthropic", "model": "m", **settings}
+    path.write_text(yaml.safe_dump({"llm": data}), encoding="utf-8")
+    return path
+
+
+def _no_raw(text, value):
+    """Nothing of ``value`` that a terminal would act on appears in ``text``."""
+    return not any(char in text for char in value if not char.isprintable())
+
+
+@pytest.mark.parametrize("value", UNSAFE_VALUES)
+@pytest.mark.parametrize("name", ["provider", "model", "effort", "api_key_env", "base_url"])
+def test_control_characters_in_a_text_setting_are_refused(tmp_path, capsys, name, value):
+    path = _write_llm(tmp_path / "c.yaml", **{name: value})
+    assert cli.main(["check-llm", "--config", str(path)]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""  # nothing of the configuration was printed
+    err = captured.err
+    assert err.endswith(".\n") and err.count("\n") == 1  # one line
+    assert f"'{name}' must not contain control or invisible characters" in err
+    assert repr(value)[1:-1] in err  # shown escaped, never as it is
+    assert _no_raw(err[:-1], value) and "Traceback" not in err
+
+
+def test_escape_sequence_written_in_yaml_is_refused_in_a_workspace(tmp_path, capsys):
+    # The case of the issue: YAML double quotes turn "\e" into ESC.
+    (tmp_path / "xcalibur.yaml").write_text('llm:\n  provider: anthropic\n  model: "a\\e[2Jb"\n')
+    assert cli.main(["check-llm", "--workspace", str(tmp_path)]) == 2
+    captured = capsys.readouterr()
+    assert "\x1b" not in captured.out + captured.err
+    assert captured.err.endswith(
+        "'model' must not contain control or invisible characters (escape codes, line "
+        "breaks, bidirectional marks), got 'a\\x1b[2Jb'.\n"
+    )
+
+
+def test_load_refuses_control_characters_in_any_configuration(tmp_path):
+    path = _write_llm(tmp_path / "c.yaml", model="a\x1b[2Jb")
+    for location in (ConfigLocation(path, trusted=True), ConfigLocation(path, trusted=False)):
+        with pytest.raises(LLMConfigError, match="'model' must not contain"):
+            load_llm_config(location)
+
+
+def test_unknown_setting_names_are_shown_escaped(tmp_path, capsys):
+    path = _write_llm(tmp_path / "c.yaml", **{"x\x1b[2J": 1})
+    assert cli.main(["check-llm", "--config", str(path)]) == 2
+    err = capsys.readouterr().err
+    assert "unknown llm settings x\\x1b[2J." in err and "\x1b" not in err
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"model": "claude-opus-5-5", "effort": "high"},
+        {"model": "my model 1.5_beta", "effort": "x-high"},
+        {"model": "modèle-ü", "base_url": "https://proxy.example.com:8443/v1/"},
+        {"model": "m", "api_key_env": "MY_KEY_2"},
+    ],
+)
+def test_ordinary_text_settings_are_accepted_and_printed_as_they_are(
+    tmp_path, monkeypatch, capsys, settings
+):
+    _fake_ok(monkeypatch)
+    path = _write_llm(tmp_path / "c.yaml", **settings)
+    assert cli.main(["check-llm", "--config", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert f"using anthropic model {settings['model']}" in out
+    if "effort" in settings:
+        assert f"effort {settings['effort']}," in out
+    assert f"ok: anthropic model {settings['model']} answered" in out
+
+
+@pytest.mark.parametrize("flag", ["--model", "--effort", "--base-url"])
+def test_init_refuses_control_characters_and_writes_nothing(tmp_path, capsys, flag):
+    path = tmp_path / "c.yaml"
+    assert cli.main(["init", "--non-interactive", "--config", str(path), flag, "a\x1b[2Jb"]) == 2
+    captured = capsys.readouterr()
+    assert "must not contain control or invisible characters" in captured.err
+    assert "\x1b" not in captured.out + captured.err
+    assert not path.exists()
+
+
+def test_save_refuses_control_characters(tmp_path):
+    with pytest.raises(LLMConfigError, match="'provider' must not contain"):
+        save_llm_config(ProviderConfig("anthropic\x07", "m"), tmp_path / "c.yaml")
+    assert not (tmp_path / "c.yaml").exists()
+
+
+def test_check_llm_escapes_a_configuration_built_in_code(monkeypatch, capsys):
+    # Configurations loaded from a file never get here (refused above); one built in code
+    # still prints escaped.
+    _fake_ok(monkeypatch)
+    assert cli._check(ProviderConfig("anthropic", "a\x1b[2Jb")) == 0
+    out = capsys.readouterr().out
+    assert out == "ok: anthropic model a\\x1b[2Jb answered (2 characters)\n"
