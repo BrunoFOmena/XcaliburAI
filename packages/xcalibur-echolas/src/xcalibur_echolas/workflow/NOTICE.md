@@ -46,6 +46,10 @@ alignment, or how the results are computed):
   IQ-TREE as `-fconst`, so branch lengths are substitutions per genome site. The original
   ran `GTR+G` on the VCF sites only, which saturated the branch between the clades and left
   some terminal branches near zero. The model (`GTR+G`), UFBoot and SH-aLRT are unchanged.
+- `scripts/vcf_generate_fasta2.sh` (#123): a heterozygous genotype enters the tree's
+  alignment as the IUPAC code of its two bases (`0/1` at A/G is `R`), and any genotype
+  that is not two A/C/G/T bases is `N`, so each record is one column. The original wrote
+  `0/1` as the ALT base, the same as `1/1`, and wrote an indel's ALT whole.
 
 ---
 

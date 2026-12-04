@@ -53,6 +53,17 @@ def strip_ansi(text: str) -> str:
     return _ANSI.sub("", text)
 
 
+# Unicode categories never sent to the terminal as they are: control characters (escape
+# codes, "\r", BEL), format characters (bidirectional overrides, zero-width marks), lone
+# surrogates, private use, and the line and paragraph separators.
+UNSAFE_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Zl", "Zp"})
+
+
+def is_unsafe(char: str) -> bool:
+    """True for a character ``printable`` would escape (see ``UNSAFE_CATEGORIES``)."""
+    return unicodedata.category(char) in UNSAFE_CATEGORIES
+
+
 def printable(text: object, keep_newlines: bool = False) -> str:
     """``text`` safe to print: control and format characters (escape codes, ``\\r``,
     bidirectional overrides, zero-width marks) are shown escaped, like ``repr`` does, so
@@ -66,7 +77,7 @@ def printable(text: object, keep_newlines: bool = False) -> str:
             out.append(char)
         elif char == "\\" and not keep_newlines:
             out.append("\\\\")
-        elif unicodedata.category(char) in {"Cc", "Cf", "Cs", "Co", "Zl", "Zp"}:
+        elif is_unsafe(char):
             out.append(char.encode("unicode_escape").decode("ascii"))
         else:
             out.append(char)

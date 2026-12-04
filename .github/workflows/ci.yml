@@ -151,7 +151,8 @@ jobs:
   # ECHOLAS image (issue #4): build it from the locked environments, check every tool's
   # version inside it, then run the end-to-end test with every step in the container
   # (profile test,docker). Optional (unlike e2e, which is required on main); skipped for
-  # documentation-only PRs into homolog. The image is only built here, not published.
+  # documentation-only PRs into homolog. The image is only built here; releases publish it
+  # (release-image.yml, issue #71).
   container:
     name: container
     needs: [lint, test]
@@ -193,10 +194,10 @@ jobs:
           echo "version=${image##*:}" >> "$GITHUB_OUTPUT"
           echo "XCALIBUR_E2E_WORKDIR=$RUNNER_TEMP/container-run" >> "$GITHUB_ENV"
       - if: steps.scope.outputs.run == 'true'
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
       - name: Build the image
         if: steps.scope.outputs.run == 'true'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: packages/xcalibur-echolas
           file: packages/xcalibur-echolas/docker/Dockerfile

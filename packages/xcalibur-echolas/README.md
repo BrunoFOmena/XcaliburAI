@@ -28,7 +28,7 @@ The conservative path keeps both mates of a pair that reads into the adapter (`k
 
 The tree (`results/phylogeny/tree/phylogeny/strain_tree.treefile`) is a maximum-likelihood tree from IQ-TREE 2.3.6 with **`GTR+G`**, 1000 ultrafast bootstraps (UFBoot) and 1000 SH-aLRT replicates. The alignment (`strain_snps_multialignment.fasta`) has one column per site of the phylogeny VCF (`strain_snps_Fphylo.vcf.gz`), so it holds almost only variable sites. The rest of the genome is given to IQ-TREE as **invariant sites**: `PHYLO_CONSTANT_SITES` counts the A, C, G and T of the reference outside those columns (`results/phylogeny/constant_sites.txt`, passed as `-fconst A,C,G,T`). Branch lengths are therefore **substitutions per genome site**: a sample with one private SNP in a 32 Mb *Leishmania* genome gets a terminal branch of about 3e-8, and `read_tree` reports the total length with significant digits so it does not round to 0.
 
-Why (issue #52): with only variable sites and no correction, the model overestimates the rate of change, the branch between clades saturates and a private SNP can be placed on an internal branch, which left some terminal branches near zero (about 2e-6 against 0.04 for samples with the same number of private SNPs). The ascertainment-bias correction `+ASC` is not used because IQ-TREE rejects it when a column is constant among the samples, which happens whenever every sample carries the ALT allele of a site (three such sites in the synthetic test data). Assumptions: every reference position that is not a VCF site counts as identical to the reference in every sample, including positions filtered out or without coverage; bases other than A/C/G/T in the reference are not counted. Heterozygous calls enter the alignment as the ALT allele and missing calls as `N` (unchanged).
+Why (issue #52): with only variable sites and no correction, the model overestimates the rate of change, the branch between clades saturates and a private SNP can be placed on an internal branch, which left some terminal branches near zero (about 2e-6 against 0.04 for samples with the same number of private SNPs). The ascertainment-bias correction `+ASC` is not used because IQ-TREE rejects it when a column is constant among the samples, which happens whenever every sample carries the ALT allele of a site (three such sites in the synthetic test data). Assumptions: every reference position that is not a VCF site counts as identical to the reference in every sample, including positions filtered out or without coverage; bases other than A/C/G/T in the reference are not counted. Each genotype is one alignment column (#123): a homozygous call is its base, a heterozygous call is the IUPAC code of its two bases (A/G is `R`, C/T is `Y`, and so on), which IQ-TREE reads as an ambiguity, and a missing or partial call is `N`. The original wrote a heterozygous call as the ALT base, the same as a homozygous ALT.
 
 ## Running environment
 
@@ -56,17 +56,27 @@ They are written in three places that tests keep equal (`tests/test_echolas_cont
 
 ### The image
 
+Each release publishes the image of its version on the GitHub Container Registry, so `-profile docker` pulls it instead of building it:
+
+```bash
+docker pull ghcr.io/brunofomena/xcalibur-echolas:<version>
+```
+
+To build it yourself (a version not released yet, or to check a change):
+
 ```bash
 cd packages/xcalibur-echolas
 docker build -f docker/Dockerfile --build-arg VERSION=0.0.0 -t ghcr.io/brunofomena/xcalibur-echolas:0.0.0 .
 docker run --rm ghcr.io/brunofomena/xcalibur-echolas:0.0.0 bash /opt/echolas/check-tools.sh /opt/echolas/envs
 ```
 
-- [`docker/Dockerfile`](docker/Dockerfile) installs both locks on `mambaorg/micromamba:2.0.5-debian12-slim`, and the build fails if any tool is missing or at another version ([`docker/check-tools.sh`](docker/check-tools.sh)). The list is kept in the image at `/opt/echolas/tool-versions.tsv`.
+- [`docker/Dockerfile`](docker/Dockerfile) installs both locks on `mambaorg/micromamba:2.0.5-debian12-slim`, pinned by digest (`@sha256:...`), so a tag published again upstream cannot change the base; the build fails if any tool is missing or at another version ([`docker/check-tools.sh`](docker/check-tools.sh)). The list is kept in the image at `/opt/echolas/tool-versions.tsv`.
 - The tag is the package version. It is set in `manifest.yaml` (`workflow.container`, recorded in each run's provenance as `container`) and in the `docker` profile of `nextflow.config`.
 - Each run's record (`run-<id>.json`) lists, under `software.tools`, the version of every tool its tasks used: from the conda environments with `standard`, or from the image's `/opt/echolas/tool-versions.tsv` (named by the label `org.xcalibur.tool-versions`) with `docker`, together with the image id and digests.
 - To change a version, edit the `.yml` file and the matching `conda` directive, then run `docker/lock.sh` (needs micromamba) to regenerate the locks.
-- Publishing: the image is meant for `ghcr.io/brunofomena/xcalibur-echolas:<version>`, pushed when a version is released. The CI (`container` job) builds it on every PR, checks the tools and runs the smoke test with `-profile test,docker`, but does not publish it yet; until then, build it locally with the command above.
+- Publishing: publishing a GitHub release `vX.Y.Z` runs [`release-image.yml`](../../.github/workflows/release-image.yml), which builds the image from the tagged commit (it must be on `main`, and `X.Y.Z` must be the package version and the manifest's tag), pushes `ghcr.io/brunofomena/xcalibur-echolas:X.Y.Z`, checks every tool in the pushed image and adds `Image: ghcr.io/brunofomena/xcalibur-echolas:X.Y.Z@sha256:...` to the release notes. Run it again from the Actions tab (`workflow_dispatch`, with the tag) if it failed. The CI (`container` job) builds the image on every PR, checks the tools and runs the smoke test with `-profile test,docker`, without publishing it.
+- The image is public: `docker pull` needs no login. If your copy of the package is private (a fork, or before its visibility was set), log in first with a token that has `read:packages`: `echo "$TOKEN" | docker login ghcr.io -u <user> --password-stdin`.
+- A run records the image it used by digest: with `docker`, `software` in `run-<id>.json` holds the image's `RepoDigests` (`ghcr.io/brunofomena/xcalibur-echolas@sha256:...` once pulled from the registry), the same digest as in the release notes.
 
 ## Inputs
 

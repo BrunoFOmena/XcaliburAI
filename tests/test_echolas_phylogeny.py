@@ -91,4 +91,61 @@ def test_notice_lists_the_tree_model_as_a_scientific_change():
     scientific = notice.split("Changes to the scientific behaviour", 1)[1].split("---", 1)[0]
     assert "`modules/pca_phylogeny.nf` (#52)" in scientific and "-fconst" in scientific
     assert "`scripts/constant_sites.sh` was written for XcaliburAI" in notice
+    assert "`scripts/vcf_generate_fasta2.sh` (#123)" in scientific and "IUPAC" in scientific
 
+
+# -- genotypes in the alignment (issue #123) ------------------------------------------------
+
+FASTA_SCRIPT = WORKFLOW_DIR / "scripts" / "vcf_generate_fasta2.sh"
+# Stands in for bcftools on a "VCF" that already holds the query output
+# (CHROM POS REF ALT GT...): `view -H` lists the records, `query` prints them.
+FAKE_BCFTOOLS_QUERY = """#!/bin/sh
+for last; do :; done
+cat "$last"
+"""
+
+
+def alignment(tmp_path: Path, records: list[str], samples: list[str]) -> dict[str, str]:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    fake = bin_dir / "bcftools"
+    fake.write_text(FAKE_BCFTOOLS_QUERY)
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    vcf = tmp_path / "records.tsv"
+    vcf.write_text("".join(f"{r}\n" for r in records))
+    names = tmp_path / "samples.list"
+    names.write_text("".join(f"{s}\n" for s in samples))
+    out = tmp_path / "fasta"
+    done = subprocess.run(  # noqa: S603 - fixed arguments
+        ["bash", str(FASTA_SCRIPT), str(vcf), "-", str(names), str(out)],
+        capture_output=True, text=True, env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
+    )
+    assert done.returncode == 0, done.stderr
+    return {s: (out / f"{s}.fasta").read_text().splitlines()[1] for s in samples}
+
+
+def test_heterozygotes_are_iupac_codes_not_the_alt_allele(tmp_path):
+    # Before #123, 0/1 was written as the ALT base, the same as 1/1.
+    records = [
+        "c\t1\tA\tG\t0/0\t0/1\t1/1\t./.\t1|0",
+        "c\t2\tC\tT\t0/1\t0|0\t1/1\t./1\t0/0",
+        "c\t3\tg\tc,a\t1/2\t2/2\t0/2\t1/1\t0/0",  # soft-masked, multiallelic
+    ]
+    seqs = alignment(tmp_path, records, ["S1", "S2", "S3", "S4", "S5"])
+    assert seqs == {"S1": "AYM", "S2": "RCA", "S3": "GTR", "S4": "NNC", "S5": "RCG"}
+
+
+@pytest.mark.parametrize("pair, code", [("A,G", "R"), ("C,T", "Y"), ("C,G", "S"),
+                                        ("A,T", "W"), ("G,T", "K"), ("A,C", "M")])
+def test_every_pair_of_bases_has_its_code_in_both_orders(tmp_path, pair, code):
+    ref, alt = pair.split(",")
+    records = [f"c\t1\t{ref}\t{alt}\t0/1", f"c\t2\t{alt}\t{ref}\t1|0"]
+    assert alignment(tmp_path, records, ["S"]) == {"S": code * 2}
+
+
+def test_every_record_is_one_column_even_for_indels(tmp_path):
+    # An ALT longer than one base was written whole and shifted the sample's sequence.
+    records = ["c\t1\tA\tAT\t0/0\t1/1\t0/1", "c\t2\tC\tT\t1/1\t0/0\t0/1"]
+    seqs = alignment(tmp_path, records, ["S1", "S2", "S3"])
+    assert seqs == {"S1": "AT", "S2": "NC", "S3": "NY"}
+    assert len({len(s) for s in seqs.values()}) == 1

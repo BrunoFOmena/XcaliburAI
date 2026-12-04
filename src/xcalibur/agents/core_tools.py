@@ -24,7 +24,7 @@ from xcalibur.execution.base import (
 from xcalibur.execution.nextflow import NextflowEngine
 from xcalibur.inputs import InputReport
 from xcalibur.manifest import ManifestError
-from xcalibur.provenance import RunRecord
+from xcalibur.provenance import RunExistsError, RunRecord
 from xcalibur.registry import DomainPlugin, DomainRegistry
 from xcalibur.workspace import RUN_ID_PATTERN, Workspace
 
@@ -134,6 +134,9 @@ def run_pipeline(args: RunArgs, ctx: ToolContext) -> dict[str, Any]:
         )
     try:
         result = engine.run(spec)
+    except RunExistsError:
+        # Another run of this run_id claimed it after the check in _spec (#59).
+        raise _run_exists(args.run_id) from None
     except EngineNotFoundError as exc:
         raise ToolError(str(exc), kind="engine_not_found") from None
     except UnsupportedPlatformError as exc:
@@ -327,11 +330,10 @@ def _spec(
                 paths={n: inputs[n] for n in absent},
             )
         run_dir = workspace.run_dir(args.run_id)
+        # Refused early here; the engine claims the first attempt atomically when it
+        # starts, so two new runs of one run_id that both pass this check never both run.
         if not args.resume and RunRecord.next_attempt(run_dir, args.run_id) > 1:
-            raise ToolError(
-                f"run {args.run_id!r} already exists; pass resume=true or use another run_id.",
-                kind="run_exists",
-            )
+            raise _run_exists(args.run_id)
     elif ctx.workspace is not None:
         workspace = ctx.workspace
     report = _check_inputs(plugin, inputs)
@@ -346,6 +348,13 @@ def _spec(
         profile=args.profile,
     )
     return spec, report
+
+
+def _run_exists(run_id: str) -> ToolError:
+    return ToolError(
+        f"run {run_id!r} already exists; pass resume=true or use another run_id.",
+        kind="run_exists",
+    )
 
 
 def _check_inputs(plugin: DomainPlugin, inputs: dict[str, Path]) -> InputReport | None:
