@@ -197,7 +197,7 @@ jobs:
         uses: docker/setup-buildx-action@v4
       - name: Build the image
         if: steps.scope.outputs.run == 'true'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: packages/xcalibur-echolas
           file: packages/xcalibur-echolas/docker/Dockerfile
