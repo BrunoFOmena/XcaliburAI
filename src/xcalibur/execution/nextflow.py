@@ -112,9 +112,10 @@ class NextflowEngine:
 
     def _execute(self, spec: RunSpec, command: list[str], cancel: _CancelRequest) -> RunResult:
         run_dir = spec.run_dir.absolute()
-        run_dir.mkdir(parents=True, exist_ok=True)
         log_path = run_dir / "nextflow.log"
         manifest = spec.plugin.manifest
+        # The record (with the engine version, which takes a moment) is built before the
+        # run directory exists, so the directory never shows up long without a record.
         record = RunRecord(
             run_id=spec.run_id,
             domain=manifest.name,
@@ -127,7 +128,11 @@ class NextflowEngine:
             inputs={k: str(v.absolute()) for k, v in spec.inputs.items()},
             resumed=spec.resume,
         )
-        record.reserve(run_dir)  # claims the attempt number atomically (status "running")
+        # Creates the run directory and claims the attempt number atomically (status
+        # "running"). A new run (not a resume) may only claim the first attempt: if another
+        # run took it since the plan was checked, RunExistsError, before the log is opened
+        # or Nextflow started (#59).
+        record.reserve(run_dir, new=not spec.resume)
         attempt = record.attempt
 
         try:
@@ -177,6 +182,11 @@ class NextflowEngine:
                 # only once the new process has started (put it back if it cannot start).
                 report = _report_path(spec)
                 previous_report = report.with_name(report.name + ".previous")
+                # A backup left by an attempt that died between setting the report aside and
+                # starting Nextflow is that attempt's report: put it back, so it is handled
+                # like any report. With a report present, the stale backup is replaced (#59).
+                if previous_report.exists() and not report.exists():
+                    previous_report.replace(report)
                 set_aside = report.exists()
                 if set_aside:
                     report.replace(previous_report)

@@ -26,6 +26,7 @@ import yaml
 from xcalibur.llm import DEFAULT_KEY_ENVS
 from xcalibur.llm.base import ProviderConfig
 from xcalibur.llm.errors import LLMConfigError
+from xcalibur.terminal import is_unsafe, printable
 
 CONFIG_FILENAME = "xcalibur.yaml"
 _ENV_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
@@ -50,6 +51,10 @@ _TYPES: dict[str, tuple[type, ...]] = {
     "timeout": (int, float),
     "refusal_fallback": (bool,),
 }
+# Text settings. check-llm and the chat print them, so a file (possibly from someone else)
+# could otherwise send escape codes to the terminal: clear the screen, rewrite a line or
+# retitle the window. Refused in any configuration, since they are never meant (#73).
+TEXT_SETTINGS = ("provider", "model", "effort", "api_key_env", "base_url")
 
 
 @dataclass(frozen=True)
@@ -116,9 +121,22 @@ def validate_env_name(name: str) -> str:
     return name
 
 
+def check_text_settings(settings: dict[str, Any], where: str) -> None:
+    """Refuse control and format characters (``terminal.UNSAFE_CATEGORIES``) in the text
+    settings; the message shows the value escaped, never as it is."""
+    for name in TEXT_SETTINGS:
+        value = settings.get(name)
+        if isinstance(value, str) and any(is_unsafe(char) for char in value):
+            raise LLMConfigError(
+                f"{where}: '{name}' must not contain control or invisible characters "
+                f"(escape codes, line breaks, bidirectional marks), got {_short(value)}."
+            )
+
+
 def save_llm_config(config: ProviderConfig, path: Path) -> Path:
     if config.api_key_env:
         validate_env_name(config.api_key_env)
+    check_text_settings(asdict(config), str(path))
     data = {"llm": {k: v for k, v in asdict(config).items() if v is not None}}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -179,12 +197,13 @@ def _yaml_error_message(path: Path, text: str, exc: yaml.YAMLError) -> str:
         return f"{path}:{mark.line + 1}:{mark.column + 1}: invalid YAML ({_one_line(problem)})"
     if isinstance(exc, yaml.reader.ReaderError) and isinstance(exc.character, int):
         # A character YAML does not allow: only an offset into the text, no mark.
-        # Count lines and columns as PyYAML marks do: a leading BOM is not a column.
-        start = 1 if text.startswith("\ufeff") else 0
-        before = text[start : exc.position]
+        # Count lines and columns as PyYAML marks do (Reader.forward): a BOM is never a
+        # column, wherever it is in the line (#64).
+        before = text[: exc.position]
         breaks = list(_YAML_LINE_BREAK.finditer(before))
         line = len(breaks) + 1
-        column = len(before) - (breaks[-1].end() if breaks else 0) + 1
+        current = before[breaks[-1].end() :] if breaks else before
+        column = len(current) - current.count("\ufeff") + 1
         problem = f"unacceptable character #x{exc.character:04x}: {exc.reason}"
         return f"{path}:{line}:{column}: invalid YAML ({_one_line(problem)})"
     return f"{path}: invalid YAML ({_one_line(str(exc))})"
@@ -226,7 +245,8 @@ def _check_settings(llm: dict[str, Any], path: Path) -> None:
         raise LLMConfigError(f"{path}: setting names must be text, got {odd[0]!r}.")
     unknown = sorted(set(llm) - set(_TYPES))
     if unknown:
-        raise LLMConfigError(f"{path}: unknown llm settings {', '.join(unknown)}.")
+        names = ", ".join(printable(name) for name in unknown)
+        raise LLMConfigError(f"{path}: unknown llm settings {names}.")
     required = [f.name for f in fields(ProviderConfig) if f.default is MISSING]
     missing = [name for name in required if name not in llm]
     if missing:
@@ -238,6 +258,7 @@ def _check_settings(llm: dict[str, Any], path: Path) -> None:
         if not ok:
             kinds = " or ".join("null" if t is type(None) else t.__name__ for t in expected)
             raise LLMConfigError(f"{path}: '{name}' must be {kinds}, got {_short(value)}.")
+    check_text_settings(llm, str(path))
     if "timeout" in llm and not _is_finite(llm["timeout"]):
         raise LLMConfigError(f"{path}: 'timeout' must be a finite number.")
     if llm.get("timeout", 0) > MAX_TIMEOUT:

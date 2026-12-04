@@ -7,10 +7,13 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from xcalibur.agents.core_tools import RunArgs, preview_run, run_pipeline
+from xcalibur.agents.tools import ToolContext, ToolError
 from xcalibur.execution import nextflow
 from xcalibur.execution.base import (
     EngineNotFoundError,
@@ -20,8 +23,8 @@ from xcalibur.execution.base import (
 )
 from xcalibur.execution.nextflow import NextflowEngine
 from xcalibur.manifest import DomainManifest
-from xcalibur.provenance import RunRecord
-from xcalibur.registry import DomainPlugin
+from xcalibur.provenance import RunExistsError, RunRecord
+from xcalibur.registry import DomainPlugin, DomainRegistry
 from xcalibur.workspace import Workspace
 
 FAKE = """#!/bin/sh
@@ -708,3 +711,184 @@ def test_a_stray_signal_fails_only_the_test(tmp_path, monkeypatch):
     monkeypatch.setattr(engine, "version", version)
     with pytest.raises(StraySignal, match="SIGINT"):
         engine.run(spec(tmp_path))
+
+
+# -- #59: atomic record writes, one owner per new run_id, no stale report backup ----------
+
+
+def _record(run_id="r1", size=0):
+    return RunRecord(run_id=run_id, domain="d", domain_version="1", engine="e", command=[],
+                     params={"pad": "x" * size})
+
+
+def _read_until(stop: threading.Event, read) -> tuple[int, list[Exception]]:
+    reads, bad = 0, []
+    while not stop.is_set():
+        try:
+            read()
+        except ValueError as exc:  # pydantic's ValidationError, or JSON cut short
+            bad.append(exc)
+        reads += 1
+    return reads, bad
+
+
+def test_a_reader_never_sees_the_record_half_rewritten(tmp_path):
+    run_dir = tmp_path / "runs" / "r1"
+    record = _record(size=200_000)
+    path = record.reserve(run_dir)
+    stop = threading.Event()
+    with ThreadPoolExecutor(1) as pool:
+        reader = pool.submit(
+            _read_until, stop, lambda: RunRecord.model_validate_json(path.read_text("utf-8"))
+        )
+        try:
+            for i in range(200):
+                record.status = "succeeded" if i % 2 else "failed"
+                record.params = {"pad": "x" * (200_000 + 7 * i)}
+                record.write(run_dir)
+        finally:
+            stop.set()
+        reads, bad = reader.result()
+    assert bad == [] and reads > 0
+    assert sorted(p.name for p in run_dir.iterdir()) == ["run-r1.json"]  # no temporary left
+
+
+def test_a_reader_never_sees_a_claimed_attempt_half_written(tmp_path):
+    run_dir = tmp_path / "runs" / "r1"
+    run_dir.mkdir(parents=True)
+
+    def read_latest():
+        attempts = RunRecord.next_attempt(run_dir, "r1") - 1
+        if attempts:
+            text = (run_dir / RunRecord.filename_for("r1", attempts)).read_text("utf-8")
+            RunRecord.model_validate_json(text)
+
+    stop = threading.Event()
+    with ThreadPoolExecutor(1) as pool:
+        reader = pool.submit(_read_until, stop, read_latest)
+        try:
+            for _ in range(60):
+                _record(size=200_000).reserve(run_dir)
+        finally:
+            stop.set()
+        reads, bad = reader.result()
+    assert bad == [] and reads > 0
+    assert len(list(run_dir.glob("run-r1*.json"))) == 60
+    assert not list(run_dir.glob(".*"))
+
+
+def test_new_runs_of_one_run_id_started_together_claim_it_once(tmp_path):
+    run_dir = tmp_path / "runs" / "r1"
+    records = [_record() for _ in range(16)]
+    barrier = threading.Barrier(len(records))
+
+    def claim(record):
+        barrier.wait()
+        try:
+            return record.reserve(run_dir, new=True)
+        except RunExistsError:
+            return None
+
+    with ThreadPoolExecutor(len(records)) as pool:
+        paths = list(pool.map(claim, records))
+    assert sum(path is not None for path in paths) == 1
+    assert sorted(p.name for p in run_dir.iterdir()) == ["run-r1.json"]
+    assert json.loads((run_dir / "run-r1.json").read_text())["attempt"] == 1
+
+
+def test_a_record_is_still_claimed_once_without_hard_links(tmp_path, monkeypatch):
+    # FAT/exFAT and some network shares refuse os.link: exclusive create instead.
+    def no_links(src, dst):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "link", no_links)
+    run_dir = tmp_path / "runs" / "r1"
+    first = _record()
+    path = first.reserve(run_dir, new=True)
+    with pytest.raises(RunExistsError):
+        _record().reserve(run_dir, new=True)
+    second = _record()
+    second.reserve(run_dir)  # a resume takes the next attempt
+    assert json.loads(path.read_text())["status"] == "running"
+    assert (first.attempt, second.attempt) == (1, 2)
+    assert sorted(p.name for p in run_dir.iterdir()) == ["run-r1.attempt-2.json", "run-r1.json"]
+
+
+def test_a_new_run_whose_id_was_taken_meanwhile_never_starts(tmp_path):
+    # Both passed the plan's run_exists check; the engine refuses the second one.
+    engine = NextflowEngine(fake_nextflow(tmp_path))
+    first = spec(tmp_path)
+    engine.run(first)
+    log = first.run_dir / "nextflow.log"
+    before = log.read_text()
+    with pytest.raises(RunExistsError):
+        engine.run(spec(tmp_path, run_id=first.run_id))
+    assert log.read_text() == before  # not reopened, nothing started
+    assert [p.name for p in first.run_dir.glob("run-*.json")] == [f"run-{first.run_id}.json"]
+
+
+def test_two_new_runs_of_one_run_id_at_once_one_runs_the_other_gets_run_exists(
+    tmp_path, monkeypatch
+):
+    import xcalibur.agents.core_tools as core_tools
+
+    domains = DomainRegistry()
+    domains.register(make_plugin())
+    ctx = ToolContext(domains=domains, workspace=Workspace(tmp_path / "ws").ensure(),
+                      engine=NextflowEngine(fake_nextflow(tmp_path)))
+    args = RunArgs(domain="demo", run_id="same")
+    plan = preview_run(args, ctx)
+    # Hold both runs right after their run_exists check, so both pass it.
+    barrier = threading.Barrier(2, timeout=30)
+    real_spec = core_tools._spec
+
+    def spec_then_wait(*a, **kw):
+        result = real_spec(*a, **kw)
+        barrier.wait()
+        return result
+
+    monkeypatch.setattr(core_tools, "_spec", spec_then_wait)
+
+    def start(_):
+        try:
+            return run_pipeline(args, replace(ctx, approved_plan=plan))["status"]
+        except ToolError as exc:
+            return exc.kind
+
+    with ThreadPoolExecutor(2) as pool:
+        outcomes = sorted(pool.map(start, range(2)))
+    assert outcomes == ["run_exists", "succeeded"]
+    run_dir = ctx.workspace.run_dir("same")
+    assert [p.name for p in run_dir.glob("run-*.json")] == ["run-same.json"]
+    assert (run_dir / "nextflow.log").read_text().count("args: ") == 1  # one Nextflow
+
+
+@pytest.mark.parametrize("with_report", [False, True])
+def test_a_stale_report_backup_never_blocks_or_outlives_an_attempt(tmp_path, with_report):
+    # An attempt that died between setting the report aside and starting Nextflow.
+    engine = NextflowEngine(fake_nextflow(tmp_path))
+    first = spec(tmp_path)
+    run_dir = engine.run(first).run_dir
+    backup = run_dir / "nextflow_report.html.previous"
+    backup.write_text("report of the interrupted attempt")
+    if with_report:
+        (run_dir / "nextflow_report.html").write_text("newer report")
+    result = engine.run(spec(tmp_path, run_id=first.run_id, resume=True))
+    assert result.status == "succeeded"
+    assert not backup.exists()
+    assert not (run_dir / "nextflow_report.html").exists()  # the fake writes none
+
+
+def test_a_stale_backup_is_the_report_kept_when_the_attempt_cannot_start(tmp_path):
+    good = NextflowEngine(fake_nextflow(tmp_path))
+    first = spec(tmp_path)
+    run_dir = good.run(first).run_dir
+    (run_dir / "nextflow_report.html.previous").write_text("old")
+    broken = tmp_path / "broken" / "nextflow"
+    broken.parent.mkdir()
+    broken.write_text("#!/definitely/not/an/interpreter\n")
+    broken.chmod(broken.stat().st_mode | stat.S_IEXEC)
+    result = NextflowEngine(str(broken)).run(spec(tmp_path, run_id=first.run_id, resume=True))
+    assert result.status == "failed" and result.returncode is None
+    assert (run_dir / "nextflow_report.html").read_text() == "old"
+    assert not (run_dir / "nextflow_report.html.previous").exists()

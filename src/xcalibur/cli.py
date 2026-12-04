@@ -50,7 +50,13 @@ from xcalibur.llm import DEFAULT_KEY_ENVS, SUGGESTED_MODELS, SUPPORTED_PROVIDERS
 from xcalibur.llm.base import Message, ProviderConfig
 from xcalibur.llm.errors import LLMAuthError, LLMConfigError, LLMError
 from xcalibur.registry import DomainRegistry
-from xcalibur.terminal import FollowingEngine, Style, color_enabled, stderr_printer
+from xcalibur.terminal import (
+    FollowingEngine,
+    Style,
+    color_enabled,
+    printable,
+    stderr_printer,
+)
 from xcalibur.version import __version__
 from xcalibur.workspace import Workspace
 
@@ -295,7 +301,9 @@ def _check(config: ProviderConfig) -> int:
     except LLMError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 4
-    print(f"ok: {config.provider} model {config.model} answered ({len(answer)} characters)")
+    # Validated on load, escaped again here: the config may also be built in code (#73).
+    name = f"{printable(config.provider)} model {printable(config.model)}"
+    print(f"ok: {name} answered ({len(answer)} characters)")
     return 0
 
 
@@ -308,9 +316,10 @@ def _cmd_check(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     print(f"config: {location.describe()}")
-    effort = f", effort {config.effort}" if config.effort else ""
+    effort = f", effort {printable(config.effort)}" if config.effort else ""
     print(
-        f"using {config.provider} model {config.model}{effort}, max_tokens {config.max_tokens}, "
+        f"using {printable(config.provider)} model {printable(config.model)}{effort}, "
+        f"max_tokens {config.max_tokens}, "
         f"max_retries {config.max_retries}, timeout {config.timeout:g}s"
     )
     return _check(config)
