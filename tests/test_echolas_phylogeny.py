@@ -105,7 +105,8 @@ cat "$last"
 """
 
 
-def alignment(tmp_path: Path, records: list[str], samples: list[str]) -> dict[str, str]:
+def alignment(tmp_path: Path, records: list[str], samples: list[str],
+              stderr: list[str] | None = None) -> dict[str, str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     fake = bin_dir / "bcftools"
@@ -121,6 +122,8 @@ def alignment(tmp_path: Path, records: list[str], samples: list[str]) -> dict[st
         capture_output=True, text=True, env={"PATH": f"{bin_dir}:/usr/bin:/bin"},
     )
     assert done.returncode == 0, done.stderr
+    if stderr is not None:
+        stderr.append(done.stderr)
     return {s: (out / f"{s}.fasta").read_text().splitlines()[1] for s in samples}
 
 
@@ -149,3 +152,25 @@ def test_every_record_is_one_column_even_for_indels(tmp_path):
     seqs = alignment(tmp_path, records, ["S1", "S2", "S3"])
     assert seqs == {"S1": "AT", "S2": "NC", "S3": "NY"}
     assert len({len(s) for s in seqs.values()}) == 1
+
+
+def test_genotypes_that_are_not_diploid_are_n_with_a_warning(tmp_path):
+    """#144: calls are diploid; a haploid or triploid genotype means the ploidy changed,
+    so it is written as N and counted on stderr instead of vanishing silently."""
+    records = ["c\t1\tA\tG\t1\t0\t0/1/1\t.\t1/1"]
+    err: list[str] = []
+    seqs = alignment(tmp_path, records, ["S1", "S2", "S3", "S4", "S5"], stderr=err)
+    assert seqs == {"S1": "N", "S2": "N", "S3": "N", "S4": "N", "S5": "G"}
+    assert "3 genotype(s) without exactly 2 alleles" in err[0]  # "." is missing, not one
+
+
+def test_diploid_genotypes_give_no_warning(tmp_path):
+    err: list[str] = []
+    alignment(tmp_path, ["c\t1\tA\tG\t0/1\t./.\t1|1"], ["S1", "S2", "S3"], stderr=err)
+    assert err == [""]
+
+
+def test_a_reference_base_that_is_not_acgt_is_n_except_for_the_alt(tmp_path):
+    # REF N (#144): 0/0 and 0/1 have no base to write; 1/1 is the ALT base.
+    records = ["c\t1\tN\tA\t0/0\t0/1\t1/1"]
+    assert alignment(tmp_path, records, ["S1", "S2", "S3"]) == {"S1": "N", "S2": "N", "S3": "A"}
