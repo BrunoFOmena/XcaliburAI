@@ -16,11 +16,13 @@ from xcalibur_echolas import plugin
 from xcalibur_echolas.results import (
     ResultsError,
     parse_newick,
+    read_callable_sites,
     read_pca,
     summarize_tree,
     summarize_vcf,
 )
 from xcalibur_echolas.tools import (
+    CALLABLE,
     EIGENVAL,
     TREEFILE,
     VCF_SETS,
@@ -40,6 +42,7 @@ LAYOUT = {
     "strain.eigenval": "results/pca/pca_output",
     "strain.eigenvec": "results/pca/pca_output",
     "strain_tree.treefile": "results/phylogeny/tree/phylogeny",
+    "callable_sites.tsv": "results/phylogeny",
 }
 SAMPLES = ["SA1", "SA2", "SA3", "SB1", "SB2", "SB3"]
 
@@ -173,6 +176,40 @@ def test_bad_newick_is_an_error(tmp_path, text):
 
 # -- tools --------------------------------------------------------------------------------
 
+def test_callable_sites_of_the_synthetic_run():
+    sites = read_callable_sites(OUTPUTS / "callable_sites.tsv")
+    assert sites["samples"] == 6 and sites["min_samples_per_site"] == 5
+    assert (sites["min_dp"], sites["max_missing"]) == (10, 0.2)
+    assert sites["reference_acgt_positions"] == 7500
+    assert sites["callable_positions"] == 7187 and sites["callable_percent"] == 95.83
+    assert sites["constant_sites"] == 7187 - sites["callable_positions_in_joint_vcf"]
+    assert sum(sites["constant_sites_by_base"].values()) == sites["constant_sites"]
+
+
+@pytest.mark.parametrize("text, error", [
+    ("samples\t6\n", "missing"),
+    ("samples 6\n", "expected 'name<TAB>value'"),
+    ("".join(f"{k}\t1\n" for k in ("samples", "min_dp", "min_samples_per_site",
+     "reference_acgt_positions", "callable_positions", "callable_positions_in_joint_vcf",
+     "constant_sites")) + "max_missing\t0.2\nconstant_sites_acgt\t1,2,3\n", "four counts"),
+])
+def test_bad_callable_sites_are_errors(tmp_path, text, error):
+    (tmp_path / "c.tsv").write_text(text)
+    with pytest.raises(ResultsError, match=error):
+        read_callable_sites(tmp_path / "c.tsv")
+
+
+def test_a_run_before_125_has_no_sites_and_keeps_the_old_caveat(tmp_path):
+    ctx = make_run(tmp_path, skip=("callable_sites.tsv",))
+    summary = run_summary(RunArgs(run_id="r1"), ctx)
+    assert summary["tree"]["sites"] is None and summary["missing"] == []
+    caveat = next(c for c in summary["caveats"] if c["code"] == "branch_lengths")
+    assert "predates #125" in caveat["message"]
+    summary = run_summary(RunArgs(run_id="r1"), make_run(tmp_path / "new"))
+    caveat = next(c for c in summary["caveats"] if c["code"] == "branch_lengths")
+    assert "callable" in caveat["message"] and "predates" not in caveat["message"]
+
+
 def test_tools_are_registered_grounded_and_read_only_by_run_id():
     registry = DomainRegistry()
     registry.register(plugin())
@@ -191,7 +228,10 @@ def test_tools_match_the_readers(tmp_path):
                    **summarize_vcf(run_dir / VCF_SETS["final"])}
     assert pca_summary(RunArgs(run_id="r1"), ctx) == read_pca(
         next(run_dir.glob(EIGENVAL)), next(run_dir.glob(EIGENVAL.replace("val", "vec"))))
-    assert tree_summary(RunArgs(run_id="r1"), ctx) == summarize_tree(next(run_dir.glob(TREEFILE)))
+    assert tree_summary(RunArgs(run_id="r1"), ctx) == {
+        **summarize_tree(next(run_dir.glob(TREEFILE))),
+        "sites": read_callable_sites(run_dir / CALLABLE),
+    }
 
 
 def test_run_summary_has_everything_and_the_caveats(tmp_path):
