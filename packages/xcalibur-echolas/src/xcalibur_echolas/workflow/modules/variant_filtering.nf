@@ -85,6 +85,8 @@ process SNP_FILTER_PCA {
 // sites that enter are written as IUPAC codes (#123). At most 20% of the samples may be
 // missing at a site (#124): maximum-likelihood trees tolerate moderate missing data
 // (Wiens & Morrill 2011, Syst Biol 60:719), and with 5-9 samples it still allows one.
+// A homozygous ALT may be phased (1|1): GATK phases nearby variants, and bcftools'
+// GT="1/1" does not match 1|1, which dropped such sites (#151).
 process SNP_FILTER_PHYLO {
 
     conda "bioconda::bcftools=1.19"
@@ -101,7 +103,7 @@ process SNP_FILTER_PHYLO {
     script:
     """
     bcftools view \
-      -i 'GT="1/1" && F_MISSING <= 0.2' \
+      -i '(GT="1/1" || GT="1|1") && F_MISSING <= 0.2' \
       -Oz \
       -o strain_snps_Fphylo.vcf.gz \
       $vcf

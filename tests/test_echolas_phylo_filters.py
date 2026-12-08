@@ -34,7 +34,7 @@ def test_depth_masks_the_genotype_and_quality_drops_the_site():
 
 
 def test_tree_keeps_homozygous_alt_sites_with_at_most_20_percent_missing():
-    assert """-i 'GT="1/1" && F_MISSING <= 0.2'""" in _script("SNP_FILTER_PHYLO")
+    assert """-i '(GT="1/1" || GT="1|1") && F_MISSING <= 0.2'""" in _script("SNP_FILTER_PHYLO")
     assert "-e 'F_MISSING > 0.1'" in _script("SNP_FILTER_PCA")  # unchanged
 
 
@@ -51,6 +51,8 @@ CASES = [  # POS, QUAL, genotypes
     (40, 20, "1/1:30 0/0:30 0/0:30 0/0:30 0/0:30"),  # low QUAL
     (50, 500, "1/1:5 0/0:30 0/0:30 0/0:30 0/0:30"),  # the only ALT is masked
     (60, 500, "1/1:30 1/1:30 0/0:5 ./.:0 0/0:30"),  # 2 of 5 missing
+    (70, 500, "1|1:30 0|0:30 0/0:30 0/0:30 0/0:30"),  # phased homozygous ALT (#151)
+    (80, 500, "0|1:30 1|0:30 0/0:30 0/0:30 0/0:30"),  # phased heterozygous only
 ]
 
 
@@ -82,6 +84,9 @@ def test_filters_on_each_case(tmp_path, bcftools):
         20: ["1/1", "0/0", "0/0", "0/0", "0/0"],
         30: ["0/1", "0/1", "0/0", "0/0", "0/0"],
         60: ["1/1", "1/1", "./.", "./.", "0/0"],
+        70: ["1|1", "0|0", "0/0", "0/0", "0/0"],
+        80: ["0|1", "1|0", "0/0", "0/0", "0/0"],
     }
     phylo, _ = _run(bcftools, _script("SNP_FILTER_PHYLO"), kept, tmp_path / "phylo")
-    assert sorted(phylo) == [10, 20]  # 30: heterozygous only; 60: 40% missing
+    # 30 and 80: heterozygous only; 60: 40% missing; 70: phased 1|1 (dropped before #151)
+    assert sorted(phylo) == [10, 20, 70]

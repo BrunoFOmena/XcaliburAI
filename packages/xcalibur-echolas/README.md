@@ -31,7 +31,7 @@ Both start from the biallelic SNPs of the joint VCF (`strain_snps_filtered.vcf.g
 | VCF | Keeps a site when |
 |---|---|
 | PCA (`strain_snps_Fpca.vcf.gz`) | at most 10% of the genotypes are missing |
-| Tree (`strain_snps_Fphylo.vcf.gz`) | at least one sample is homozygous ALT (`1/1`) and at most 20% of the genotypes are missing |
+| Tree (`strain_snps_Fphylo.vcf.gz`) | at least one sample is homozygous ALT (`1/1`, or `1|1` when phased) and at most 20% of the genotypes are missing |
 
 The tree leaves out sites with heterozygous calls only: in mostly clonal *Leishmania* they are often mapping artefacts (paralogues, collapsed repeats). The 20% limit lets one sample be missing in cohorts of 5 to 9; maximum-likelihood trees tolerate moderate missing data (Wiens & Morrill 2011, Syst Biol 60:719). Masked genotypes enter the alignment as `N`, and PLINK fills missing genotypes with the mean for the PCA.
 

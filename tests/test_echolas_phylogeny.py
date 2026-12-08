@@ -218,6 +218,7 @@ def test_notice_lists_the_tree_model_as_a_scientific_change():
     assert "`scripts/constant_sites.sh` was written for XcaliburAI" in notice
     assert "`scripts/vcf_generate_fasta2.sh` (#123)" in scientific and "IUPAC" in scientific
     assert "`modules/variant_filtering.nf` (#124)" in scientific
+    assert "`modules/variant_filtering.nf` (#151)" in scientific and "1|1" in scientific
 
 
 # -- genotypes in the alignment (issue #123) ------------------------------------------------
