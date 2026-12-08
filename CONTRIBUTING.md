@@ -99,7 +99,7 @@ for `homolog` → `main`, and uploads the run directory when it fails. It is a r
 900 s without one (`XCALIBUR_E2E_TIMEOUT`; 900 s by default when run locally).
 It installs Nextflow (the release's `-dist` file) and micromamba only if their SHA-256 matches the
 one pinned in `ci.yml` (`.github/scripts/fetch-verified.sh`; `NXF_VER` and `NXF_SHA256` are set once
-for the whole workflow); when bumping `NXF_VER` or `MICROMAMBA_VERSION`, update the checksum too. "Documentation" means `docs/`, `LICENSE`, the issue
+for the whole workflow); when bumping `NXF_VER` or `MICROMAMBA_VERSION`, update the checksum too. Without a full cache, the job first fetches the packages of every conda directive, one environment at a time (`.github/scripts/prefetch-conda-packages.sh`): Nextflow creates the environments in parallel, and two of them fetching the same package into micromamba's shared package folder now and then corrupted it (#107). Locally, with a cold cache, you can run the same script before `make e2e` (`bash .github/scripts/prefetch-conda-packages.sh packages/xcalibur-echolas/src/xcalibur_echolas/workflow`). "Documentation" means `docs/`, `LICENSE`, the issue
 template and any `.md` outside `src/` (`.github/scripts/code-paths.sh`); a `.md` under `src/` ships
 with a package (the agents' prompts) and runs the pipeline jobs. With `XCALIBUR_E2E_WORKDIR`, the test
 wipes the directory only if an earlier run of the test created it and nothing else was added at its
