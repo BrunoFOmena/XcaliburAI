@@ -93,7 +93,9 @@ workflow {
     pca_phylo = PCA_PHYLOGENY(
         variant_filtering.vcf_pca,
         variant_filtering.vcf_phylo,
-        indexed_ref
+        indexed_ref,
+        genotyped,
+        alignment_out.gvcfs
     )
 
 }

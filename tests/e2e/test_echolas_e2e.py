@@ -320,3 +320,16 @@ def test_private_snps_give_terminal_branches_of_the_same_order(run):
     assert max(terminal.values()) / min(terminal.values()) < 10, f"branches differ: {tree}"
     constant = _find(run["run_dir"], "results/phylogeny/constant_sites.txt").read_text()
     assert sum(int(n) for n in constant.split(",")) > len(run["variants"])
+
+
+def test_constant_sites_are_the_callable_positions(run):
+    """Issue #125: the tree's constant sites are the callable positions with no variant.
+    The synthetic samples cover nearly the whole genome, so nearly all of it counts."""
+    summary = _find(run["run_dir"], "results/phylogeny/callable_sites.tsv").read_text()
+    sites = dict(line.split("\t") for line in summary.splitlines())
+    constant = _find(run["run_dir"], "results/phylogeny/constant_sites.txt").read_text()
+    assert sites["constant_sites_acgt"] == constant.strip()
+    genome, callable_ = int(sites["reference_acgt_positions"]), int(sites["callable_positions"])
+    assert 0.9 * genome < callable_ < genome  # contig ends have low coverage
+    assert int(sites["constant_sites"]) == callable_ - int(sites["callable_positions_in_joint_vcf"])
+    assert sites["min_samples_per_site"] == "5"  # 6 samples, at most 20% missing
