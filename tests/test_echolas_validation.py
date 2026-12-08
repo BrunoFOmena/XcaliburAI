@@ -454,6 +454,34 @@ def test_input_folder_under_an_unsearchable_folder_is_unreadable(tmp_path, capsy
         parent.chmod(0o755)
 
 
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions")
+def test_link_to_an_unreachable_target_is_reported_on_the_link(tmp_path, capsys):
+    """The link is the problem, not the folder it is in, and the other files are still
+    checked (#139)."""
+    inputs = make(tmp_path, ["B.fastq.gz"])
+    locked = tmp_path / "locked"
+    target = fastq(locked / "A_R1.fastq.gz")
+    link = inputs["raw_data"] / "A_R1.fastq.gz"
+    link.symlink_to(target)
+    genome = inputs["reference"] / "ref.fa"
+    (locked / "ref.fa").write_text(GENOME)
+    genome.unlink()
+    genome.symlink_to(locked / "ref.fa")
+    locked.chmod(0o600)  # read but no search: its files cannot be reached
+    try:
+        report = validate_inputs(inputs)
+        assert codes(report) == ["unreadable", "unreadable"]
+        assert [issue.path for issue in report.errors] == [genome, link]
+        for issue in report.errors:
+            assert "(link to " in issue.message
+            assert "permissions of the target" in issue.message
+        assert [s["sample"] for s in report.summary["samples"]] == ["B"]
+        assert run_plan(inputs, tmp_path) == 2
+        assert f"Cannot read {link} (link to {target})" in capsys.readouterr().err
+    finally:
+        locked.chmod(0o755)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
 def test_link_loop_is_reported(tmp_path):
     inputs = make(tmp_path, ["B.fastq.gz"])
