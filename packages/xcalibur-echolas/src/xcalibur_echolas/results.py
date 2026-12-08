@@ -7,6 +7,7 @@ model. They use the standard library only, stream large files, and never write.
 * PCA: PLINK ``.eigenval`` (one eigenvalue per line) and ``.eigenvec``
   (``FID IID PC1 PC2 ...``).
 * Tree: Newick as IQ-TREE writes it, with ``SH-aLRT/UFBoot`` support on internal nodes.
+* Sites of the tree: ``callable_sites.tsv`` of ``scripts/constant_sites.sh`` (#125).
 """
 
 from __future__ import annotations
@@ -263,6 +264,49 @@ def summarize_tree(path: Path) -> dict[str, Any]:
         "splits": splits[:MAX_LISTED],
         "splits_not_listed": max(0, len(splits) - MAX_LISTED),
     }
+
+
+CALLABLE_INTS = (
+    "samples", "min_dp", "min_samples_per_site", "reference_acgt_positions",
+    "callable_positions", "callable_positions_in_joint_vcf", "constant_sites",
+)
+
+
+def read_callable_sites(path: Path) -> dict[str, Any]:
+    """Positions behind the tree's branch lengths: callable and constant sites (#125)."""
+    values: dict[str, str] = {}
+    for line_no, line in enumerate(_read_lines(path), 1):
+        if not line.strip():
+            continue
+        name, sep, value = line.partition("\t")
+        if not sep:
+            raise ResultsError(f"{path}: line {line_no}: expected 'name<TAB>value'")
+        values[name] = value.strip()
+    missing = [k for k in (*CALLABLE_INTS, "max_missing", "constant_sites_acgt")
+               if k not in values]
+    if missing:
+        raise ResultsError(f"{path}: missing {', '.join(missing)}")
+    out: dict[str, Any] = {}
+    for key in CALLABLE_INTS:
+        if not values[key].isdigit():
+            raise ResultsError(f"{path}: {key} {values[key]!r} is not a whole number")
+        out[key] = int(values[key])
+    out["max_missing"] = _float(values["max_missing"], path, 0)
+    counts = values["constant_sites_acgt"].split(",")
+    if len(counts) != 4 or not all(c.isdigit() for c in counts):
+        raise ResultsError(f"{path}: constant_sites_acgt {values['constant_sites_acgt']!r} "
+                           "is not four counts A,C,G,T")
+    out["constant_sites_by_base"] = dict(zip("ACGT", map(int, counts), strict=True))
+    out["callable_percent"] = _percent(out["callable_positions"],
+                                       out["reference_acgt_positions"])
+    out["rule"] = (
+        "A position is callable when a reference block of the sample's GVCF covers it "
+        "with depth >= min_dp, in at least min_samples_per_site samples (at most "
+        "max_missing of them missing). Constant sites are the callable A/C/G/T "
+        "positions with no record in the joint VCF; the tree's branch lengths are "
+        "substitutions per site of the SNP alignment plus these sites."
+    )
+    return out
 
 
 def _all_nodes(root: Node):

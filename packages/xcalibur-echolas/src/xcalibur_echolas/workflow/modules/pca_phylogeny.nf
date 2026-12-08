@@ -131,7 +131,10 @@ process PHYLO_MULTIFASTA {
     """
 }
 
-// Invariant sites of the genome, which the SNP-only alignment leaves out (issue #52).
+// Invariant sites of the genome, which the SNP-only alignment leaves out (issue #52):
+// only the callable positions (#125), the reference blocks of the GVCFs with the depth
+// limit of SNP_FILTER_STRICT (DP 10) in at least the share of samples SNP_FILTER_PHYLO
+// requires (F_MISSING <= 0.2), minus every record of the joint VCF.
 process PHYLO_CONSTANT_SITES {
 
     conda "bioconda::bcftools=1.19"
@@ -139,16 +142,18 @@ process PHYLO_CONSTANT_SITES {
     publishDir "results/phylogeny", mode: 'copy'
 
     input:
-    tuple path(vcf), path(vcf_index)
     tuple path(ref), path(index_files)
+    path joint_vcf
+    path gvcfs
     path script_constant
 
     output:
-    path "constant_sites.txt"
+    path "constant_sites.txt", emit: counts
+    path "callable_sites.tsv", emit: summary
 
     script:
     """
-    bash $script_constant $vcf $ref > constant_sites.txt
+    bash $script_constant $ref $joint_vcf 10 0.2 callable_sites.tsv $gvcfs > constant_sites.txt
     """
 }
 
@@ -190,6 +195,8 @@ workflow PCA_PHYLOGENY {
     vcf_pca
     vcf_phylo
     indexed_ref
+    joint_vcf
+    gvcfs
 
     main:
 
@@ -229,9 +236,14 @@ workflow PCA_PHYLOGENY {
 
     multi = PHYLO_MULTIFASTA(concat)
 
-    constant = PHYLO_CONSTANT_SITES(vcf_phylo, indexed_ref, script_constant)
+    constant = PHYLO_CONSTANT_SITES(
+        indexed_ref,
+        joint_vcf,
+        gvcfs.map { sample, gvcf, tbi -> gvcf }.collect(),
+        script_constant
+    )
 
-    tree = PHYLO_TREE(multi, constant)
+    tree = PHYLO_TREE(multi, constant.counts)
 
     ////////////////////////////////////////////////////
     // OUTPUT

@@ -25,6 +25,7 @@ is written, and files are never read whole.
 from __future__ import annotations
 
 import errno
+import os
 import re
 import stat
 from collections.abc import Mapping
@@ -248,8 +249,7 @@ def _check_fastq_file(file: Path, report: InputReport) -> bool:
         with file.open("rb") as handle:
             magic = handle.read(2)
     except OSError as exc:
-        report.error("unreadable", f"Cannot read {file}: {exc.strerror or exc}.",
-                     input="raw_data", path=file)
+        report.error("unreadable", _cannot_read(file, exc), input="raw_data", path=file)
         return False
     if magic != GZIP_MAGIC:
         report.error("fastq_not_gzipped",
@@ -272,6 +272,12 @@ def _folder(path: Path | None, name: str, what: str, report: InputReport) -> Pat
         if exc.errno in (errno.ENOENT, errno.ENOTDIR):
             report.error("path_not_found", f"Input '{name}': {path} does not exist.",
                          input=name, path=path)
+        elif exc.errno == errno.ELOOP:
+            # Same code as before #136, when Path.exists() read a loop as "missing" (#138):
+            # the path leads nowhere. The message says why, so the link can be fixed.
+            report.error("path_not_found",
+                         f"Input '{name}': {path} leads nowhere: it goes through a loop of "
+                         "symbolic links. Fix the link.", input=name, path=path)
         else:
             hint = (" Check the permissions of the folders on its path (each needs "
                     "execute/search access)." if isinstance(exc, PermissionError) else "")
@@ -317,7 +323,8 @@ def _list_folder(
 
 
 def _entry_kind(entry: Path) -> str | None:
-    """``"dir"``, ``"file"`` (a broken link too, so that it is reported) or ``None``.
+    """``"dir"``, ``"file"`` (a link that cannot be followed too, so that it is reported)
+    or ``None``.
 
     Uses stat/lstat, which raise ``OSError`` (``PermissionError`` in a folder without
     search permission) on every Python version. ``Path.is_file()``, ``is_dir()`` and
@@ -327,13 +334,18 @@ def _entry_kind(entry: Path) -> str | None:
     try:
         mode = entry.stat().st_mode
     except OSError as exc:
-        if exc.errno not in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
-            raise
-        # A link to nothing or a link loop, or an entry removed since the listing.
+        # stat follows links. lstat tells a link that cannot be followed (to nothing, a
+        # loop, or a target behind a folder without search permission, #139) from an
+        # entry this folder does not let us examine: then lstat fails too, and the error
+        # goes up to _list_folder, which reports the folder.
         try:
-            return "file" if stat.S_ISLNK(entry.lstat().st_mode) else None
+            if stat.S_ISLNK(entry.lstat().st_mode):
+                return "file"  # reported by name in the file checks, the others go on
         except FileNotFoundError:
+            return None  # removed since the listing
+        if exc.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP):
             return None
+        raise
     if stat.S_ISDIR(mode):
         return "dir"
     if stat.S_ISREG(mode):
@@ -345,9 +357,19 @@ def _file_size(file: Path, name: str, report: InputReport) -> int | None:
     try:
         return file.stat().st_size
     except OSError as exc:
-        report.error("unreadable", f"Cannot read {file}: {exc.strerror or exc}.",
-                     input=name, path=file)
+        report.error("unreadable", _cannot_read(file, exc), input=name, path=file)
         return None
+
+
+def _cannot_read(file: Path, exc: OSError) -> str:
+    """The error for a file that cannot be read; a link names its target (#139)."""
+    try:
+        target = os.readlink(file)
+    except OSError:
+        return f"Cannot read {file}: {exc.strerror or exc}."
+    hint = (" Check the permissions of the target and the folders on its path."
+            if isinstance(exc, PermissionError) else "")
+    return f"Cannot read {file} (link to {target}): {exc.strerror or exc}.{hint}"
 
 
 def _hidden(path: Path) -> bool:
