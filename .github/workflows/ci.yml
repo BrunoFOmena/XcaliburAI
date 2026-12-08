@@ -138,6 +138,23 @@ jobs:
           nextflow -version
           micromamba --version
           pytest -m e2e -v
+      - name: Run the tests that need the real bcftools
+        # The test jobs have no bcftools, so these tests skip there (#152). The run above
+        # created the pipeline's own bcftools (the version its modules pin); with
+        # XCALIBUR_TEST_BCFTOOLS_REQUIRED a missing bcftools fails them instead.
+        if: steps.scope.outputs.run == 'true'
+        env:
+          XCALIBUR_TEST_BCFTOOLS_REQUIRED: "1"
+        run: |
+          want=$(sed -n 's/.*bioconda::bcftools=\([0-9.]*\).*/\1/p' packages/xcalibur-echolas/src/xcalibur_echolas/workflow/modules/variant_filtering.nf | sort -u)
+          for b in "$NXF_CONDA_CACHEDIR"/*/bin/bcftools; do
+            if [ -x "$b" ] && [ "$("$b" --version | sed -n 1p)" = "bcftools $want" ]; then
+              export XCALIBUR_TEST_BCFTOOLS="$b"
+              break
+            fi
+          done
+          echo "bcftools $want: ${XCALIBUR_TEST_BCFTOOLS:-not found}"
+          pytest -m bcftools -v
       - name: Drop conda environments the run did not use
         # A cache restored through restore-keys (the conda directives changed) still holds
         # the environments of the old directives; keep only what this run activated, so
