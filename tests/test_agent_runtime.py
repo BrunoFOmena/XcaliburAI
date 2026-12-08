@@ -1035,6 +1035,121 @@ def test_ctrl_c_before_the_next_call_does_not_inherit_the_previous_state(env, tm
     ]
 
 
+def assert_every_call_answered(session):
+    """Each assistant message with tool calls is followed by a user message with one
+    result per call, in order (what the provider requires)."""
+    messages = session.messages
+    for index, message in enumerate(messages):
+        if message.tool_calls:
+            answer = messages[index + 1]
+            assert answer.role == "user"
+            assert [r.tool_call_id for r in answer.tool_results] == [
+                c.id for c in message.tool_calls
+            ]
+
+
+TWO_CALLS = Completion(
+    text="Checking.",
+    tool_calls=[ToolCall("c1", "list_domains", {}), ToolCall("c2", "list_domains", {})],
+)
+
+
+# #79: the window between the model's answer and the protection of _run_calls.
+@pytest.mark.parametrize(
+    ("function", "marker"),
+    [
+        (AgentLoop.run, "self._run_calls("),  # before the call (CALL/RESUME)
+        (AgentLoop._run_calls, "assistant = Message("),  # prologue, before the try
+        (AgentLoop._run_calls, "session.messages.extend(pair)"),  # inside, before it
+        (AgentLoop._run_calls, "for index, call in enumerate(calls):"),  # right after it
+    ],
+    ids=["before-call", "prologue", "before-append", "after-append"],
+)
+def test_ctrl_c_right_after_the_model_asked_for_tools(env, tmp_path, function, marker):
+    *_, context = env
+    provider = FakeProvider.scripted(TWO_CALLS, "Recovered.")
+    session = Session(directory=tmp_path / "s")
+    loop = loop_for(provider, context)
+    with pytest.raises(KeyboardInterrupt), ctrl_c_before(function, marker):
+        loop.run("go", session)
+
+    assert_every_call_answered(session)
+    asked = [m for m in session.messages if m.tool_calls]
+    if asked:  # the request was recorded: every call is interrupted, nothing ran
+        assert len(asked) == 1 and asked[0].content == "Checking."
+        for index in (0, 1):
+            result, is_error = result_of(session, index)
+            assert is_error
+            assert result["error"]["type"] == "interrupted"
+            assert result["error"]["started"] is False
+        assert [(r.call_id, r.status) for r in session.tool_calls] == [
+            ("c1", "interrupted"),
+            ("c2", "interrupted"),
+        ]
+        audit = [json.loads(line) for line in (tmp_path / "s" / "audit.jsonl").open()]
+        assert [(a["call_id"], a["status"]) for a in audit] == [
+            ("c1", "interrupted"),
+            ("c2", "interrupted"),
+        ]
+    else:  # interrupted before it was recorded: as if the model call was interrupted
+        assert session.messages[-1].role == "user" and session.tool_calls == []
+
+    # The same session goes on: the next model call gets a valid history.
+    result = loop.run("again", session)
+    assert result.stop_reason == "completed" and result.text == "Recovered."
+    assert_every_call_answered(session)
+    roles = [m.role for m in session.messages]
+    assert all(a != b for a, b in zip(roles, roles[1:], strict=False))
+
+
+def test_ctrl_c_inside_the_finally_still_leaves_a_valid_history(env, tmp_path):
+    """#79: the results are already in the history when the finally runs, so a Ctrl+C
+    that cuts the finally itself (here, before its final store) changes nothing."""
+    *_, context = env
+    provider = FakeProvider.scripted(TWO_CALLS, "Recovered.")
+    session = Session(directory=tmp_path / "s")
+    loop = loop_for(provider, context)
+    with (
+        pytest.raises(KeyboardInterrupt),
+        ctrl_c_before(AgentLoop._run_calls, "session.messages[slot] = Message("),
+    ):
+        loop.run("go", session)
+
+    assert_every_call_answered(session)
+    for index in (0, 1):
+        result, is_error = result_of(session, index)
+        assert not is_error and "result" in result  # both calls returned before
+    assert loop.run("again", session).text == "Recovered."
+    assert_every_call_answered(session)
+
+
+def test_the_history_says_may_have_run_before_the_tool_starts(env, tmp_path):
+    """#79: just before the tool function runs, its result in the history already says it
+    may have run, so no later interruption can leave "nothing ran" for a call that ran."""
+    *_, context = env
+    seen = {}
+
+    class Args(ToolInput):
+        pass
+
+    def peek(args, ctx):
+        results = [r for m in ctx.session.messages for r in m.tool_results]
+        seen["while_running"] = json.loads(results[-1].content)["error"]
+        return "ok"
+
+    tools = build_tool_registry(context.domains)
+    tools.register(Tool("peek", "Look at the history.", Args, peek))
+    provider = FakeProvider.scripted(
+        Completion(text="", tool_calls=[ToolCall("c1", "peek", {})]), "Done."
+    )
+    session = Session()
+    AgentLoop(provider, tools, context).run("go", session)
+    assert seen["while_running"]["type"] == "interrupted"
+    assert seen["while_running"]["started"] is True
+    result, is_error = result_of(session, 0)
+    assert not is_error and result["result"] == "ok"
+
+
 # -- profile through the tools (#51) ------------------------------------------------------
 
 

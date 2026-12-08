@@ -38,7 +38,7 @@ Options:
 | `confirmation` | `DenyAll()` | Policy for tools that act (see below) |
 | `allowed_tools` | all | Subset of tool names offered to the model |
 
-The history always stays valid for the provider: if tool execution is interrupted (Ctrl+C, a failing audit write), every unfinished call still gets an `interrupted` error result before the exception propagates, so the session can continue.
+The history always stays valid for the provider: if tool execution is interrupted (Ctrl+C, a failing audit write), every unfinished call still gets an `interrupted` error result before the exception propagates, so the session can continue. The history is valid at every instant, wherever a Ctrl+C lands (#79): the assistant message and one result per call enter it together, in one atomic step, with every result first set to `interrupted` (`"started": false`); just before a tool function runs, its result becomes `interrupted` with `"started": true`; when the call returns, its real result replaces that. Each update is a single store a signal cannot split, so neither a Ctrl+C right after the model asked for tools nor one that cuts the cleanup itself leaves a call without a result. An interruption before the request is recorded leaves the history as if the model call itself had been interrupted.
 
 What `interrupted` guarantees: it never claims that a tool did not run when it may have.
 
