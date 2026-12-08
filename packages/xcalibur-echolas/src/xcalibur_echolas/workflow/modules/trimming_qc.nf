@@ -297,10 +297,19 @@ workflow TRIMMING_QC {
     // mates and the worse one (usually R2) is what needs it. A single-end sample has one
     // file and keeps its own value. Grouping first makes the decision independent of
     // which FastQC ends first (before, join kept whichever mate arrived first).
+    // groupKey carries how many files the sample has (2 for a pair, 1 for single-end), so
+    // each sample is emitted as soon as its own FastQCs end; a plain groupTuple waits for
+    // every FastQC of the batch before trimming any sample (issue #99).
+    files_per_sample = reads
+        .groupTuple(by: 0)
+        .map { s, mates, files -> tuple(s, files.size()) }
+
     qmetrics = FASTQC_PARSE(qc.zip)
         .map { s, mate, q -> tuple(s, q.trim() as double) }
-        .groupTuple(by: 0)
-        .map { s, qs -> tuple(s, qs.min()) }
+        .combine(files_per_sample, by: 0)
+        .map { s, q, n -> tuple(groupKey(s, n), q) }
+        .groupTuple()
+        .map { key, qs -> tuple(key.toString(), qs.min()) }
 
     ////////////////////////////////////////////////////
     // PE / SE (the mate comes with each file from main.nf)
