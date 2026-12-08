@@ -11,6 +11,7 @@ interpreter agent (issue #9) be tested without running the pipeline.
 | `strain_snps_Fphylo.vcf.gz` | `results/filtering/phylo/` |
 | `strain.eigenval`, `strain.eigenvec` | `results/pca/pca_output/` |
 | `strain_tree.treefile` | `results/phylogeny/tree/phylogeny/` |
+| `callable_sites.tsv` | `results/phylogeny/` |
 
 To refresh them, run `pytest -m e2e` with `XCALIBUR_E2E_WORKDIR` set and copy the files
 from `<workdir>/workspace/runs/smoke/`.
