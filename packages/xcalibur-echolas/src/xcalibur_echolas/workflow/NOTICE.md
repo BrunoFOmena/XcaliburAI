@@ -58,6 +58,9 @@ alignment, or how the results are computed):
   and sites left with no ALT genotype are dropped; `SNP_FILTER_PHYLO` also requires at
   most 20% missing genotypes (`F_MISSING <= 0.2`). The original dropped a site for every
   sample when one had `FORMAT/DP<10`. QUAL 30 and the `1/1` rule of the tree are unchanged.
+- `modules/variant_filtering.nf` (#151): `SNP_FILTER_PHYLO` also takes a phased homozygous
+  ALT (`1|1`): `GT="1/1"` does not match it in bcftools, so a site whose only homozygous
+  ALT calls were phased (GATK phases nearby variants) left the tree.
 
 ---
 
