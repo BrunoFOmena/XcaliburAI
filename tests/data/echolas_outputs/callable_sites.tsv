@@ -1,0 +1,9 @@
+samples	6
+min_dp	10
+max_missing	0.2
+min_samples_per_site	5
+reference_acgt_positions	7500
+callable_positions	7187
+callable_positions_in_joint_vcf	6
+constant_sites	7181
+constant_sites_acgt	1804,1787,1808,1782

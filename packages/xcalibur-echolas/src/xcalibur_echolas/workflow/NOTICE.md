@@ -3,7 +3,7 @@
 The files in this directory (`main.nf`, `nextflow.config`, `modules/`, `scripts/`) are
 adapted from **ECHOLAS**, https://github.com/MCamposDA/ECHOLAS, imported at commit
 `cbd7884505ed34eae3d1dfc0db6a32d98ac059f3`, and are distributed under the MIT License below.
-Exception: `scripts/constant_sites.sh` was written for XcaliburAI (#52) and is not from ECHOLAS.
+Exception: `scripts/constant_sites.sh` was written for XcaliburAI (#52, #125) and is not from ECHOLAS.
 
 Changes made for XcaliburAI with no change to the scientific logic:
 
@@ -46,10 +46,18 @@ alignment, or how the results are computed):
   IQ-TREE as `-fconst`, so branch lengths are substitutions per genome site. The original
   ran `GTR+G` on the VCF sites only, which saturated the branch between the clades and left
   some terminal branches near zero. The model (`GTR+G`), UFBoot and SH-aLRT are unchanged.
+  Since #125 the invariant sites are only the callable positions: reference blocks of the
+  GVCFs with depth 10 or more in at least 80% of the samples, minus every record of the
+  joint VCF. `main.nf` passes the joint VCF and the GVCFs to `PCA_PHYLOGENY` for this.
 - `scripts/vcf_generate_fasta2.sh` (#123): a heterozygous genotype enters the tree's
   alignment as the IUPAC code of its two bases (`0/1` at A/G is `R`), and any genotype
   that is not two A/C/G/T bases is `N`, so each record is one column. The original wrote
   `0/1` as the ALT base, the same as `1/1`, and wrote an indel's ALT whole.
+- `modules/variant_filtering.nf` (#124): in `SNP_FILTER_STRICT`, a genotype under depth
+  10 becomes missing instead of dropping the site (`bcftools filter -S . -e 'FMT/DP<10'`),
+  and sites left with no ALT genotype are dropped; `SNP_FILTER_PHYLO` also requires at
+  most 20% missing genotypes (`F_MISSING <= 0.2`). The original dropped a site for every
+  sample when one had `FORMAT/DP<10`. QUAL 30 and the `1/1` rule of the tree are unchanged.
 
 ---
 

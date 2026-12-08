@@ -232,6 +232,17 @@ def test_broken_link_fails(tmp_path):
     assert codes(validate_inputs(inputs)) == ["unreadable"]
 
 
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+def test_link_through_a_file_fails(tmp_path):
+    # The target's path goes through a file (ENOTDIR), not a missing folder (ENOENT).
+    inputs = make(tmp_path, ["B.fastq.gz"])
+    link = inputs["raw_data"] / "A.fastq.gz"
+    link.symlink_to(inputs["raw_data"] / "B.fastq.gz" / "x")
+    report = validate_inputs(inputs)
+    assert codes(report) == ["unreadable"]
+    assert report.errors[0].path == link
+
+
 def test_no_fastq_fails(tmp_path):
     report = validate_inputs(make(tmp_path))
     assert codes(report) == ["no_samples"]
@@ -443,6 +454,34 @@ def test_input_folder_under_an_unsearchable_folder_is_unreadable(tmp_path, capsy
         parent.chmod(0o755)
 
 
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions")
+def test_link_to_an_unreachable_target_is_reported_on_the_link(tmp_path, capsys):
+    """The link is the problem, not the folder it is in, and the other files are still
+    checked (#139)."""
+    inputs = make(tmp_path, ["B.fastq.gz"])
+    locked = tmp_path / "locked"
+    target = fastq(locked / "A_R1.fastq.gz")
+    link = inputs["raw_data"] / "A_R1.fastq.gz"
+    link.symlink_to(target)
+    genome = inputs["reference"] / "ref.fa"
+    (locked / "ref.fa").write_text(GENOME)
+    genome.unlink()
+    genome.symlink_to(locked / "ref.fa")
+    locked.chmod(0o600)  # read but no search: its files cannot be reached
+    try:
+        report = validate_inputs(inputs)
+        assert codes(report) == ["unreadable", "unreadable"]
+        assert [issue.path for issue in report.errors] == [genome, link]
+        for issue in report.errors:
+            assert "(link to " in issue.message
+            assert "permissions of the target" in issue.message
+        assert [s["sample"] for s in report.summary["samples"]] == ["B"]
+        assert run_plan(inputs, tmp_path) == 2
+        assert f"Cannot read {link} (link to {target})" in capsys.readouterr().err
+    finally:
+        locked.chmod(0o755)
+
+
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
 def test_link_loop_is_reported(tmp_path):
     inputs = make(tmp_path, ["B.fastq.gz"])
@@ -451,6 +490,23 @@ def test_link_loop_is_reported(tmp_path):
     report = validate_inputs(inputs)
     assert codes(report) == ["unreadable"]
     assert report.errors[0].path == loop
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+@pytest.mark.parametrize("name", ["raw_data", "reference"])
+def test_input_folder_that_is_a_link_loop_is_not_found(tmp_path, capsys, name):
+    """Same code as before #136 (path_not_found), with a message that names the loop (#138)."""
+    inputs = make(tmp_path, ["A.fastq.gz"])
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    inputs[name] = loop
+    report = validate_inputs(inputs)
+    assert codes(report) == ["path_not_found"]
+    issue = report.errors[0]
+    assert (issue.input, issue.path) == (name, loop)
+    assert "loop of symbolic links" in issue.message
+    assert run_plan(inputs, tmp_path) == 2
+    assert "loop of symbolic links" in capsys.readouterr().err
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
