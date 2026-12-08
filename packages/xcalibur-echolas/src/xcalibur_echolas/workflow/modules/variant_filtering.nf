@@ -25,6 +25,12 @@ process SNP_EXTRACTION {
     """
 }
 
+// Quality filter of the SNPs for the PCA and the tree. QUAL is a property of the site:
+// a site under QUAL 30 is dropped. Depth is a property of each genotype (issue #124): a
+// genotype under DP 10 becomes missing (./.), and the site stays for the other samples.
+// The original dropped the site for every sample when one had DP < 10. A site whose
+// ALT carriers were all masked is no longer a SNP and is dropped. Missing genotypes are
+// limited downstream (F_MISSING in SNP_FILTER_PCA and SNP_FILTER_PHYLO).
 process SNP_FILTER_STRICT {
 
     conda "bioconda::bcftools=1.19"
@@ -40,11 +46,9 @@ process SNP_FILTER_STRICT {
 
     script:
     """
-    bcftools filter \
-      -e 'QUAL<30 || FORMAT/DP<10' \
-      -Oz \
-      -o strain_snps_filtered.vcf.gz \
-      $vcf
+    bcftools filter -e 'QUAL<30' -Ou $vcf \
+      | bcftools filter -S . -e 'FMT/DP<10' -Ou \
+      | bcftools view -i 'GT="alt"' -Oz -o strain_snps_filtered.vcf.gz
 
     bcftools index -t strain_snps_filtered.vcf.gz
     """
@@ -75,6 +79,12 @@ process SNP_FILTER_PCA {
     """
 }
 
+// SNPs of the tree. At least one sample must be homozygous ALT (1/1): in mostly clonal
+// Leishmania, sites with heterozygous calls only are often mapping artefacts (paralogues,
+// collapsed repeats), so they stay out, as in the original. Heterozygous calls at the
+// sites that enter are written as IUPAC codes (#123). At most 20% of the samples may be
+// missing at a site (#124): maximum-likelihood trees tolerate moderate missing data
+// (Wiens & Morrill 2011, Syst Biol 60:719), and with 5-9 samples it still allows one.
 process SNP_FILTER_PHYLO {
 
     conda "bioconda::bcftools=1.19"
@@ -91,7 +101,7 @@ process SNP_FILTER_PHYLO {
     script:
     """
     bcftools view \
-      -i 'GT="1/1"' \
+      -i 'GT="1/1" && F_MISSING <= 0.2' \
       -Oz \
       -o strain_snps_Fphylo.vcf.gz \
       $vcf

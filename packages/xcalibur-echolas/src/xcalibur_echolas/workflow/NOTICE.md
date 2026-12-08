@@ -50,6 +50,11 @@ alignment, or how the results are computed):
   alignment as the IUPAC code of its two bases (`0/1` at A/G is `R`), and any genotype
   that is not two A/C/G/T bases is `N`, so each record is one column. The original wrote
   `0/1` as the ALT base, the same as `1/1`, and wrote an indel's ALT whole.
+- `modules/variant_filtering.nf` (#124): in `SNP_FILTER_STRICT`, a genotype under depth
+  10 becomes missing instead of dropping the site (`bcftools filter -S . -e 'FMT/DP<10'`),
+  and sites left with no ALT genotype are dropped; `SNP_FILTER_PHYLO` also requires at
+  most 20% missing genotypes (`F_MISSING <= 0.2`). The original dropped a site for every
+  sample when one had `FORMAT/DP<10`. QUAL 30 and the `1/1` rule of the tree are unchanged.
 
 ---
 
