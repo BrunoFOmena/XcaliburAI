@@ -62,6 +62,20 @@ def test_conservative_path_trims_at_q15_like_the_fastp_paths():
                      ("SLIDINGWINDOW", "4:15"), ("MINLEN", "50")]
 
 
+def test_auto_emits_each_sample_when_its_own_fastqc_ends():
+    """#99: the qualities are keyed with groupKey(sample, number of files of the sample),
+    so a sample is decided as soon as its own FastQCs end instead of after the batch."""
+    text = MODULE.read_text(encoding="utf-8")
+    workflow = compact(text[text.index("workflow TRIMMING_QC"):])
+    sizes = re.search(r"files_per_sample=reads(.*?)qmetrics=", workflow).group(1)
+    assert sizes == ".groupTuple(by:0).map{s,mates,files->tuple(s,files.size())}"
+    qmetrics = re.search(r"qmetrics=FASTQC_PARSE\(qc\.zip\)(.*?)grouped=", workflow).group(1)
+    assert ".combine(files_per_sample,by:0)" in qmetrics
+    assert ".map{s,q,n->tuple(groupKey(s,n),q)}.groupTuple()" in qmetrics
+    # The key goes back to the plain sample name, which paired/single are joined on.
+    assert ".map{key,qs->tuple(key.toString(),qs.min())}" in qmetrics
+
+
 def test_auto_decides_on_the_lower_mate_of_each_pair():
     """#48: qualities are grouped per sample before the decision (join kept whichever mate
     arrived first), and the lower one decides."""
@@ -70,7 +84,10 @@ def test_auto_decides_on_the_lower_mate_of_each_pair():
     workflow = compact(text[text.index("workflow TRIMMING_QC"):])
     assert "join(qmetrics)" not in workflow
     qmetrics = re.search(r"qmetrics=FASTQC_PARSE\(qc\.zip\)(.*?)(?=pe=|$)", workflow).group(1)
-    assert ".groupTuple(by:0)" in qmetrics and ".min()" in qmetrics
+    assert ".groupTuple()" in qmetrics and ".min()" in qmetrics
+    # The qualities' own grouping (up to `grouped=`, the reads') must not wait for every
+    # FastQC of the batch (#99).
+    assert "groupTuple(by:0)" not in qmetrics.split("grouped=")[0]
     assert "paired.combine(qmetrics,by:0)" in workflow
     assert "single.combine(qmetrics,by:0)" in workflow
     # The mate goes through FastQC, so R1 and R2 stay apart until they are grouped.
