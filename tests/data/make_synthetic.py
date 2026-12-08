@@ -252,48 +252,90 @@ def apply_variants(
     return genome
 
 
-def _mutate(rng: random.Random, read: str) -> str:
+# Where each base of a read comes from: (contig, 0-based position in the sample's genome,
+# True when the read shows the reverse strand), or None for an adapter base.
+Site = tuple[str, int, bool] | None
+
+
+def _sites(contig: str, start: int, size: int, reverse: bool, length: int) -> list[Site]:
+    """Genome site of each base of a read that starts at one end of the fragment
+    ``[start, start + size)``: the left end when ``reverse`` is False, else the right end
+    (read on the other strand). Bases past the fragment are adapter."""
+    return [
+        ((contig, start + size - 1 - i, True) if reverse else (contig, start + i, False))
+        if i < size else None
+        for i in range(length)
+    ]
+
+
+def _mutate(
+    rng: random.Random, read: str, sites: list[Site] | None = None,
+    seen: set[tuple[str, int, str]] | None = None,
+) -> str:
+    """Sequencing errors at ``ERROR_RATE`` per base.
+
+    With ``sites`` and ``seen`` (one set per sample), an error that the sample already has
+    at the same genome position, as the same base, is drawn but not written (#115): two
+    reads with the same error look like a heterozygous call where coverage is low (the
+    contig ends), and the caller may keep it. Drawing it anyway keeps the random sequence,
+    so only those bases differ from the reads written before #115."""
     bases = list(read)
     for i, base in enumerate(bases):
         if rng.random() < ERROR_RATE:
-            bases[i] = rng.choice([b for b in "ACGT" if b != base])
+            error = rng.choice([b for b in "ACGT" if b != base])
+            site = sites[i] if sites is not None else None
+            if site is not None and seen is not None:
+                contig, position, reverse = site
+                key = (contig, position, error.translate(_COMPLEMENT) if reverse else error)
+                if key in seen:
+                    continue
+                seen.add(key)
+            bases[i] = error
     return "".join(bases)
 
 
 def simulate_pairs(
-    rng: random.Random, genome: dict[str, str], coverage: int
+    rng: random.Random, genome: dict[str, str], coverage: int,
+    seen: set[tuple[str, int, str]] | None = None,
 ) -> list[tuple[str, str]]:
     pairs = []
-    for seq in genome.values():
+    for contig, seq in genome.items():
         n_pairs = len(seq) * coverage // (2 * READ_LENGTH)
         for _ in range(n_pairs):
             size = max(2 * READ_LENGTH, round(rng.gauss(INSERT_MEAN, INSERT_SD)))
             size = min(size, len(seq))
             start = rng.randrange(0, len(seq) - size + 1)
             fragment = seq[start : start + size]
-            if rng.random() < 0.5:  # reads from both strands
+            flipped = rng.random() < 0.5  # reads from both strands
+            if flipped:
                 fragment = revcomp(fragment)
-            r1 = _mutate(rng, fragment[:READ_LENGTH])
-            r2 = _mutate(rng, revcomp(fragment)[:READ_LENGTH])
+            r1 = _mutate(rng, fragment[:READ_LENGTH],
+                         _sites(contig, start, size, flipped, READ_LENGTH), seen)
+            r2 = _mutate(rng, revcomp(fragment)[:READ_LENGTH],
+                         _sites(contig, start, size, not flipped, READ_LENGTH), seen)
             pairs.append((r1, r2))
     return pairs
 
 
 def short_insert_pairs(
-    rng: random.Random, genome: dict[str, str], n_pairs: int
+    rng: random.Random, genome: dict[str, str], n_pairs: int,
+    seen: set[tuple[str, int, str]] | None = None,
 ) -> list[tuple[str, str]]:
     """Pairs whose insert is shorter than the read: each read ends in its adapter."""
-    contigs = list(genome.values())
+    contigs = list(genome.items())
     pairs = []
     for _ in range(n_pairs):
-        seq = rng.choice(contigs)
+        contig, seq = rng.choice(contigs)
         size = rng.randint(*SHORT_INSERT)
         start = rng.randrange(0, len(seq) - size + 1)
         fragment = seq[start : start + size]
-        if rng.random() < 0.5:
+        flipped = rng.random() < 0.5
+        if flipped:
             fragment = revcomp(fragment)
-        r1 = _mutate(rng, (fragment + ADAPTER_R1)[:READ_LENGTH])
-        r2 = _mutate(rng, (revcomp(fragment) + ADAPTER_R2)[:READ_LENGTH])
+        r1 = _mutate(rng, (fragment + ADAPTER_R1)[:READ_LENGTH],
+                     _sites(contig, start, size, flipped, READ_LENGTH), seen)
+        r2 = _mutate(rng, (revcomp(fragment) + ADAPTER_R2)[:READ_LENGTH],
+                     _sites(contig, start, size, not flipped, READ_LENGTH), seen)
         pairs.append((r1, r2))
     return pairs
 
@@ -355,11 +397,13 @@ def generate(out: Path, seed: int = SEED) -> list[Variant]:
     for sample in SAMPLES:
         profile = PROFILES[sample]
         genome = apply_variants(reference, variants, sample)
-        pairs = simulate_pairs(rng, genome, profile.coverage)
+        seen: set[tuple[str, int, str]] = set()  # this sample's errors (#115)
+        pairs = simulate_pairs(rng, genome, profile.coverage, seen)
         # Short-insert pairs use a generator of their own, for their bases and qualities,
         # so the other samples' reads stay the same.
         extra = random.Random(f"{seed}:{sample}:short-inserts")
-        short = short_insert_pairs(extra, genome, round(len(pairs) * profile.short_inserts))
+        short = short_insert_pairs(extra, genome, round(len(pairs) * profile.short_inserts),
+                                   seen)
         if profile.layout == "single":
             # Both reads of each fragment, as independent single-end reads.
             reads = [read for pair in pairs for read in pair]
