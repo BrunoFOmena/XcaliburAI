@@ -15,6 +15,8 @@ Environment:
     XCALIBUR_E2E_WORKDIR      keep the data and workspace there (the CI uploads it on failure);
                               must be new, empty or left by an earlier run of this test
     XCALIBUR_E2E_TIMEOUT      seconds before the run is stopped (default 900)
+    XCALIBUR_E2E_SEED         seed of the synthetic dataset (default: make_synthetic.SEED);
+                              any seed must pass, the CI runs the default one (#115)
     NXF_CONDA_CACHEDIR        where Nextflow keeps the conda environments (cache it)
 """
 
@@ -90,6 +92,16 @@ def _prepare_workdir(root: Path) -> None:
     (root / MARKER).write_text("created by tests/e2e/test_echolas_e2e.py; safe to delete\n")
 
 
+def _seed() -> int:
+    value = os.environ.get("XCALIBUR_E2E_SEED", "").strip()
+    if not value:
+        return synth.SEED
+    try:
+        return int(value)
+    except ValueError:
+        pytest.fail(f"XCALIBUR_E2E_SEED={value!r} is not an integer")
+
+
 @pytest.fixture(scope="module")
 def run(tmp_path_factory) -> dict:
     """Generate the data, run the pipeline once and return the paths."""
@@ -98,7 +110,7 @@ def run(tmp_path_factory) -> dict:
     root = Path(base) if base else tmp_path_factory.mktemp("e2e")
     _prepare_workdir(root)
     data = root / "data"
-    variants = synth.generate(data)
+    variants = synth.generate(data, seed=_seed())
     workspace = root / "workspace"
 
     command = [
@@ -308,3 +320,16 @@ def test_private_snps_give_terminal_branches_of_the_same_order(run):
     assert max(terminal.values()) / min(terminal.values()) < 10, f"branches differ: {tree}"
     constant = _find(run["run_dir"], "results/phylogeny/constant_sites.txt").read_text()
     assert sum(int(n) for n in constant.split(",")) > len(run["variants"])
+
+
+def test_constant_sites_are_the_callable_positions(run):
+    """Issue #125: the tree's constant sites are the callable positions with no variant.
+    The synthetic samples cover nearly the whole genome, so nearly all of it counts."""
+    summary = _find(run["run_dir"], "results/phylogeny/callable_sites.tsv").read_text()
+    sites = dict(line.split("\t") for line in summary.splitlines())
+    constant = _find(run["run_dir"], "results/phylogeny/constant_sites.txt").read_text()
+    assert sites["constant_sites_acgt"] == constant.strip()
+    genome, callable_ = int(sites["reference_acgt_positions"]), int(sites["callable_positions"])
+    assert 0.9 * genome < callable_ < genome  # contig ends have low coverage
+    assert int(sites["constant_sites"]) == callable_ - int(sites["callable_positions_in_joint_vcf"])
+    assert sites["min_samples_per_site"] == "5"  # 6 samples, at most 20% missing

@@ -170,3 +170,74 @@ def test_another_seed_gives_its_own_consistent_dataset(tmp_path):
     assert (tmp_path / "a" / "truth.tsv").read_text() != (
         DATA_DIR / "synthetic_truth.tsv"
     ).read_text()
+
+
+# -- sequencing errors (#115) -------------------------------------------------------------
+
+
+def test_sites_map_each_read_base_to_its_genome_base():
+    rng = synth.random.Random(7)
+    seq = "".join(rng.choices("ACGT", k=500))
+    for start, size in ((10, 300), (200, 70)):  # a normal fragment and a short insert
+        forward = seq[start : start + size]
+        for flipped in (False, True):
+            fragment = synth.revcomp(forward) if flipped else forward
+            reads = [
+                ((fragment + synth.ADAPTER_R1)[: synth.READ_LENGTH], flipped),
+                ((synth.revcomp(fragment) + synth.ADAPTER_R2)[: synth.READ_LENGTH], not flipped),
+            ]
+            for read, reverse in reads:
+                sites = synth._sites("c", start, size, reverse, len(read))
+                for base, site in zip(read, sites, strict=True):
+                    if site is None:  # adapter
+                        continue
+                    _, position, on_reverse = site
+                    expected = synth.revcomp(seq[position]) if on_reverse else seq[position]
+                    assert base == expected
+
+
+def test_a_sample_never_gets_the_same_error_twice(monkeypatch):
+    """Two reads with the same error at a low-coverage site were called as a heterozygous
+    variant with seed 2 (#115)."""
+    monkeypatch.setattr(synth, "ERROR_RATE", 0.5)
+    rng = synth.random.Random(3)
+    read = "ACGTACGTAC"
+    seen: set = set()
+    errors: list = []
+    for copy in range(200):
+        reverse = copy % 2 == 1
+        shown = synth.revcomp(read) if reverse else read
+        sites = synth._sites("c", 0, len(read), reverse, len(read))
+        mutated = synth._mutate(rng, shown, sites, seen)
+        for base, original, (_, position, on_reverse) in zip(mutated, shown, sites, strict=True):
+            if base != original:
+                errors.append((position, synth.revcomp(base) if on_reverse else base))
+    assert errors and len(errors) == len(set(errors))
+    assert len(errors) <= 3 * len(read)  # at most each wrong base once per position
+
+
+def test_skipped_errors_keep_the_random_sequence(monkeypatch):
+    monkeypatch.setattr(synth, "ERROR_RATE", 0.5)
+    read = "ACGTACGTACGTACGTACGT"
+    sites = synth._sites("c", 0, len(read), False, len(read))
+    plain, guarded = synth.random.Random(11), synth.random.Random(11)
+    seen: set = set()
+    for _ in range(20):
+        synth._mutate(plain, read)
+        synth._mutate(guarded, read, sites, seen)
+    assert plain.random() == guarded.random()
+
+
+def test_generate_tracks_the_errors_of_each_sample(tmp_path, monkeypatch):
+    """Every read of generate() goes through one error set per sample, with its sites."""
+    calls: list = []
+    original = synth._mutate
+
+    def spy(rng, read, sites=None, seen=None):
+        calls.append((sites is not None, seen))  # kept alive, so ids stay distinct
+        return original(rng, read, sites, seen)
+
+    monkeypatch.setattr(synth, "_mutate", spy)
+    synth.generate(tmp_path)
+    assert calls and all(has_sites and seen is not None for has_sites, seen in calls)
+    assert len({id(seen) for _, seen in calls}) == len(synth.SAMPLES)

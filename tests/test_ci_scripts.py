@@ -185,6 +185,103 @@ def test_missing_cache_is_not_an_error(tmp_path):
     assert done.returncode == 0 and "nothing to prune" in done.stdout
 
 
+# -- prefetch-conda-packages.sh (#107) ----------------------------------------------------
+
+WORKFLOW = (
+    Path(__file__).resolve().parents[1]
+    / "packages" / "xcalibur-echolas" / "src" / "xcalibur_echolas" / "workflow"
+)
+
+
+def fake_micromamba(tmp_path: Path, fail_first: int = 0) -> dict:
+    """A micromamba on PATH that logs each call (one line, tab-separated arguments) and
+    fails its first ``fail_first`` calls; with an overlap marker to catch parallel calls."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log, busy, count = tmp_path / "calls.log", tmp_path / "busy", tmp_path / "count"
+    (bin_dir / "micromamba").write_text(
+        "#!/usr/bin/env bash\n"
+        f'[ -e "{busy}" ] && echo OVERLAP >> "{log}"\n'
+        f'touch "{busy}"\n'
+        f'n=$(( $(cat "{count}" 2>/dev/null || echo 0) + 1 )); echo $n > "{count}"\n'
+        f'(IFS=$\'\\t\'; echo "$*") >> "{log}"\n'
+        f'rm -f "{busy}"\n'
+        f'[ "$n" -le {fail_first} ] && exit 1\n'
+        "exit 0\n"
+    )
+    (bin_dir / "micromamba").chmod(0o755)
+    return {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+
+
+def calls(tmp_path: Path) -> list[list[str]]:
+    log = tmp_path / "calls.log"
+    return [line.split("\t") for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def directives() -> set[str]:
+    found = set()
+    for nf in WORKFLOW.rglob("*.nf"):
+        found |= set(re.findall(r'^\s*conda\s+"([^"]+)"', nf.read_text(), re.M))
+    return found
+
+
+def test_every_directive_is_fetched_once_like_nextflow_creates_it(tmp_path):
+    env = fake_micromamba(tmp_path)
+    done = script("prefetch-conda-packages.sh", str(WORKFLOW), env=env)
+    assert done.returncode == 0, done.stderr
+    made = calls(tmp_path)
+    assert ["OVERLAP"] not in made  # one at a time
+    fetched = set()
+    for args in made:
+        # Nextflow: micromamba create --yes --quiet --prefix ENV -c conda-forge -c bioconda SPEC
+        assert args[:4] == ["create", "--yes", "--quiet", "--download-only"]
+        assert args[4] == "--prefix"
+        assert args[6:10] == ["-c", "conda-forge", "-c", "bioconda"]
+        fetched.add(" ".join(args[10:]))
+    assert len(made) == len(fetched) == len(directives())
+    assert fetched == directives()
+    assert "bioconda::gatk4=4.6.2.0" in fetched  # shares openjdk with Picard: the race seen
+
+
+def test_a_failed_fetch_is_tried_once_more(tmp_path):
+    env = fake_micromamba(tmp_path, fail_first=1)
+    done = script("prefetch-conda-packages.sh", str(WORKFLOW), env=env)
+    assert done.returncode == 0, done.stderr
+    assert "trying once more" in done.stderr
+    made = calls(tmp_path)
+    assert made[0] == made[1] and len(made) == len(directives()) + 1
+
+
+def test_two_failures_fail_the_step(tmp_path):
+    env = fake_micromamba(tmp_path, fail_first=2)
+    done = script("prefetch-conda-packages.sh", str(WORKFLOW), env=env)
+    assert done.returncode == 1
+    assert "could not fetch the packages of" in done.stderr
+    assert len(calls(tmp_path)) == 2
+
+
+def test_a_workflow_without_conda_fetches_nothing(tmp_path):
+    (tmp_path / "wf").mkdir()
+    (tmp_path / "wf" / "main.nf").write_text('process P {\n    script: "true"\n}\n')
+    env = fake_micromamba(tmp_path)
+    done = script("prefetch-conda-packages.sh", str(tmp_path / "wf"), env=env)
+    assert done.returncode == 0 and "nothing to fetch" in done.stdout
+    assert calls(tmp_path) == []
+
+
+def test_the_e2e_job_fetches_before_the_run_when_the_cache_is_not_full():
+    ci = yaml.safe_load((SCRIPTS.parent / "workflows" / "ci.yml").read_text())
+    steps = ci["jobs"]["e2e"]["steps"]
+    names = [step.get("name") for step in steps]
+    fetch = steps[names.index("Fetch the conda packages one environment at a time")]
+    assert names.index("Fetch the conda packages one environment at a time") < names.index(
+        "Run the end-to-end test"
+    )
+    assert "steps.cache.outputs.cache-hit != 'true'" in fetch["if"]
+    assert "prefetch-conda-packages.sh" in fetch["run"]
+    assert "xcalibur_echolas/workflow" in fetch["run"]
+
+
 # -- ci.yml -------------------------------------------------------------------------------
 
 

@@ -19,8 +19,9 @@ from __future__ import annotations
 
 import copy
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
@@ -113,6 +114,8 @@ class AgentLoop:
         """Whether the call being executed reached its tool function."""
         self._confirmation: Literal["approved", "declined"] | None = None
         """Confirmation outcome of the call being executed, if it was asked."""
+        self._on_tool_start: Callable[[], None] | None = None
+        """Called just before the tool function of the call being executed runs."""
 
     def tool_names(self) -> list[str]:
         return self.tools.names() if self.allowed_tools is None else list(self.allowed_tools)
@@ -158,10 +161,9 @@ class AgentLoop:
                     tool_calls=session.tool_calls[first_record:],
                     ungrounded_numbers=missing,
                 )
-            session.messages.append(
-                Message(role="assistant", content=completion.text, tool_calls=calls)
-            )
-            self._run_calls(step, calls, context, session)
+            # _run_calls records the request together with a result per call: a Ctrl+C
+            # before that leaves the history as if the model call itself was interrupted.
+            self._run_calls(step, completion.text, calls, context, session)
 
         note = (
             f"Stopped after {self.max_steps} steps (the configured limit) before the "
@@ -185,15 +187,34 @@ class AgentLoop:
     # -- tool execution ---------------------------------------------------------------
 
     def _run_calls(
-        self, step: int, calls: tuple[ToolCall, ...], context: ToolContext, session: Session
+        self,
+        step: int,
+        text: str,
+        calls: tuple[ToolCall, ...],
+        context: ToolContext,
+        session: Session,
     ) -> None:
-        """Run the calls and append their results; on any interruption (Ctrl+C, a failing
-        audit write) the unfinished calls still get an error result before re-raising, so
-        the history never holds a tool call without its result.
+        """Record the assistant message asking for ``calls``, run them and record their
+        results. The history is valid at every instant, whatever a Ctrl+C interrupts (#79):
+
+        * the request and one result per call enter the history together, in one atomic
+          step; the results start as ``interrupted`` (nothing ran);
+        * just before a tool function runs, its result becomes ``interrupted`` (it may
+          have run), so the history never says that nothing ran when something may have;
+        * when a call returns, its real result replaces that one.
+
+        Each update is a single list store, which a signal cannot split. On an
+        interruption (Ctrl+C, a failing audit write) the ``finally`` also writes the audit
+        entries; if it is interrupted itself, the history it leaves is still valid.
 
         A call's result is kept before its audit entry is written, so when only the audit
-        write fails the model still gets what the tool really returned. A call interrupted
-        after its tool function started is reported as possibly run, never as not run."""
+        write fails the model still gets what the tool really returned."""
+        not_run = _serialize(_interrupted(started=False))
+        may_have_run = _serialize(_interrupted(started=True))
+        answers = [ToolResult(call.id, not_run, is_error=True) for call in calls]
+        assistant = Message(role="assistant", content=text, tool_calls=calls)
+        pair = (assistant, Message(role="user", tool_results=tuple(answers)))
+        slot = len(session.messages) + 1  # where the results message goes
         outcomes: list[tuple[ToolResult, ToolCallRecord]] = []
         # Ids of records whose audit write finished, or failed with OSError (not retried).
         written: set[int] = set()
@@ -202,15 +223,21 @@ class AgentLoop:
         self._tool_started = False
         self._confirmation = None
         try:
-            for call in calls:
+            session.messages.extend(pair)  # one C call: no signal is handled inside it
+            for index, call in enumerate(calls):
                 # Reset before counting the call, so an interruption before _execute never
                 # reports the previous call's state for this one.
                 self._tool_started = False
                 self._confirmation = None
+                self._on_tool_start = partial(
+                    _answer, session, slot, answers, index,
+                    ToolResult(call.id, may_have_run, is_error=True),
+                )  # fmt: skip
                 attempted += 1
                 current = None
                 current = self._execute(step, call, context, session)
                 outcomes.append(current)
+                _answer(session, slot, answers, index, current[0])
                 session.remember(current[1])
                 try:
                     session.write_audit(current[1])
@@ -219,29 +246,33 @@ class AgentLoop:
                     raise
                 written.add(id(current[1]))
         finally:
-            # A Ctrl+C can land between any two lines above: a call that returned always
-            # keeps its real result and its record, and its audit line is written again if
-            # its write did not finish (at worst it appears twice, never zero times).
-            if current is not None and (not outcomes or outcomes[-1] is not current):
-                outcomes.append(current)
-            results = [result for result, _ in outcomes]
-            done = len(outcomes)
-            pending = calls[done:]
-            contents = [
-                _serialize(_interrupted(started=index < attempted and self._tool_started))
-                for index in range(done, len(calls))
-            ]
-            for call, content in zip(pending, contents, strict=True):
-                results.append(ToolResult(call.id, content, is_error=True))
-            session.messages.append(Message(role="user", tool_results=tuple(results)))
-            for _, record in outcomes:
-                if id(record) not in written:
-                    _audit_quietly(session, record)
-            # The pending calls never got a record: the one interrupted had not reached it
-            # (it keeps the confirmation it got), and the others did not start.
-            for index, (call, content) in enumerate(zip(pending, contents, strict=True), done):
-                confirmation = self._confirmation if index < attempted else None
-                _record_quietly(session, step, call, content, confirmation)
+            self._on_tool_start = None
+            # Interrupted before the request was recorded: nothing was asked, nothing ran.
+            if slot < len(session.messages) and session.messages[slot - 1] is assistant:
+                # A Ctrl+C can land between any two lines above: a call that returned
+                # always keeps its real result and its record, and its audit line is
+                # written again if its write did not finish (at worst it appears twice,
+                # never zero times).
+                if current is not None and (not outcomes or outcomes[-1] is not current):
+                    outcomes.append(current)
+                results = [result for result, _ in outcomes]
+                done = len(outcomes)
+                pending = calls[done:]
+                contents = [
+                    may_have_run if index < attempted and self._tool_started else not_run
+                    for index in range(done, len(calls))
+                ]
+                for call, content in zip(pending, contents, strict=True):
+                    results.append(ToolResult(call.id, content, is_error=True))
+                session.messages[slot] = Message(role="user", tool_results=tuple(results))
+                for _, record in outcomes:
+                    if id(record) not in written:
+                        _audit_quietly(session, record)
+                # The pending calls never got a record: the one interrupted had not reached
+                # it (it keeps the confirmation it got), and the others did not start.
+                for index, (call, content) in enumerate(zip(pending, contents, strict=True), done):
+                    confirmation = self._confirmation if index < attempted else None
+                    _record_quietly(session, step, call, content, confirmation)
 
     def _execute(
         self, step: int, call: ToolCall, context: ToolContext, session: Session
@@ -270,6 +301,8 @@ class AgentLoop:
                     )
                 # The tool can check that what it runs is exactly what was approved.
                 call_context = replace(context, approved_plan=plan)
+            if self._on_tool_start is not None:
+                self._on_tool_start()  # the history says "may have run" before it can be
             self._tool_started = True  # from here on the tool may have acted
             payload: Any = {"result": tool.func(args, call_context)}
             status = "ok"
@@ -501,6 +534,14 @@ def _audit_quietly(session: Session, record: ToolCallRecord) -> None:
         session.write_audit(record)
     except OSError:
         pass
+
+
+def _answer(
+    session: Session, slot: int, answers: list[ToolResult], index: int, result: ToolResult
+) -> None:
+    """Set the result of call ``index`` in the results message at ``slot``: one store."""
+    answers[index] = result
+    session.messages[slot] = Message(role="user", tool_results=tuple(answers))
 
 
 def _interrupted(*, started: bool) -> dict[str, Any]:

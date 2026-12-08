@@ -18,6 +18,7 @@ from xcalibur.provenance import RunRecord
 from xcalibur.workspace import RUN_ID_PATTERN
 from xcalibur_echolas.results import (
     ResultsError,
+    read_callable_sites,
     read_pca,
     summarize_tree,
     summarize_vcf,
@@ -35,6 +36,7 @@ VCF_SETS = {
 EIGENVAL = "results/pca/**/*.eigenval"
 EIGENVEC = "results/pca/**/*.eigenvec"
 TREEFILE = "results/phylogeny/tree/**/*.treefile"
+CALLABLE = "results/phylogeny/callable_sites.tsv"
 
 
 class RunArgs(ToolInput):
@@ -65,7 +67,15 @@ def pca_summary(args: RunArgs, ctx: ToolContext) -> dict[str, Any]:
 
 def tree_summary(args: RunArgs, ctx: ToolContext) -> dict[str, Any]:
     run_dir = _finished_run(ctx, args.run_id)
-    return _read(summarize_tree, _one_file(run_dir, TREEFILE, "tree (.treefile)"))
+    tree = _read(summarize_tree, _one_file(run_dir, TREEFILE, "tree (.treefile)"))
+    # Runs before #125 counted the whole reference as constant and have no such file.
+    try:
+        callable_file = _one_file(run_dir, CALLABLE, "callable sites")
+    except ToolError:
+        tree["sites"] = None
+    else:
+        tree["sites"] = _read(read_callable_sites, callable_file)
+    return tree
 
 
 def run_summary(args: RunArgs, ctx: ToolContext) -> dict[str, Any]:
@@ -124,12 +134,21 @@ def caveats(summary: dict[str, Any]) -> list[dict[str, str]]:
             out.append({"code": "weak_splits", "message": (
                 f"{tree['unsupported_splits']} of {tree['split_count']} splits are not "
                 "supported (SH-aLRT < 80 or UFBoot < 95): do not present them as groups.")})
-        out.append({"code": "branch_lengths", "message": (
-            "Branch lengths are substitutions per genome site: the SNP alignment plus the "
-            "reference's invariant sites (GTR+G with IQ-TREE -fconst, issue #52), so they are "
-            "very small numbers. Every position outside the VCF, filtered or uncovered ones "
-            "included, is taken as identical to the reference, so divergence can be "
-            "underestimated where filtering or low coverage removed sites.")})
+        if tree.get("sites"):
+            out.append({"code": "branch_lengths", "message": (
+                "Branch lengths are substitutions per site: the SNP alignment plus the "
+                "invariant callable sites (GTR+G with IQ-TREE -fconst, issues #52 and #125), "
+                "so they are very small numbers. Callable sites are those covered with "
+                "enough depth in most samples (tree.sites holds the limits and counts); "
+                "regions without coverage are not counted.")})
+        else:
+            out.append({"code": "branch_lengths", "message": (
+                "Branch lengths are substitutions per genome site: the SNP alignment plus "
+                "the reference's invariant sites (GTR+G with IQ-TREE -fconst, issue #52), "
+                "so they are very small numbers. This run predates #125: every position "
+                "outside the VCF, filtered or uncovered ones included, is taken as identical "
+                "to the reference, so divergence can be underestimated where filtering or "
+                "low coverage removed sites.")})
     out.append({"code": "ploidy", "message": (
         "Variants were called as diploid (HaplotypeCaller --ploidy 2); Leishmania is "
         "often aneuploid, so heterozygosity and allele balance can be biased.")})
@@ -159,7 +178,8 @@ TOOLS: tuple[Tool, ...] = (
     Tool(
         "read_tree",
         "Maximum-likelihood tree of an ECHOLAS run: leaves, splits with SH-aLRT/UFBoot "
-        "support and whether each is supported, branch lengths.",
+        "support and whether each is supported, branch lengths, and the callable and "
+        "constant sites behind the lengths.",
         RunArgs, tree_summary, grounded=True,
     ),
 )
