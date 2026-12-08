@@ -21,6 +21,8 @@ Changes made for XcaliburAI with no change to the scientific logic:
 - `modules/trimming_qc.nf` (#99): the per-sample qualities are grouped with
   `groupKey(sample, number of files)`, so each sample is trimmed as soon as its own FastQCs
   end instead of after every FastQC of the batch. Each sample's path is unchanged.
+- `scripts/vcf_generate_fasta2.sh` (#144): genotypes without exactly two alleles, which it
+  writes as `N`, are counted in a warning on stderr; the alignment is unchanged.
 - Line endings normalized to LF (four files were CRLF); content otherwise unchanged.
 - Not imported: the web dashboard, the FastAPI backend, Docker files, and
   `scripts/vcf_generate_fasta.sh` (superseded by `vcf_generate_fasta2.sh`, not used by the pipeline).

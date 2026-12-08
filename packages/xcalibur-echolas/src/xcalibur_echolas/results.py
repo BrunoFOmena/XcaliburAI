@@ -288,12 +288,12 @@ def read_callable_sites(path: Path) -> dict[str, Any]:
         raise ResultsError(f"{path}: missing {', '.join(missing)}")
     out: dict[str, Any] = {}
     for key in CALLABLE_INTS:
-        if not values[key].isdigit():
+        if not (values[key].isascii() and values[key].isdigit()):
             raise ResultsError(f"{path}: {key} {values[key]!r} is not a whole number")
         out[key] = int(values[key])
     out["max_missing"] = _float(values["max_missing"], path, 0)
     counts = values["constant_sites_acgt"].split(",")
-    if len(counts) != 4 or not all(c.isdigit() for c in counts):
+    if len(counts) != 4 or not all(c.isascii() and c.isdigit() for c in counts):
         raise ResultsError(f"{path}: constant_sites_acgt {values['constant_sites_acgt']!r} "
                            "is not four counts A,C,G,T")
     out["constant_sites_by_base"] = dict(zip("ACGT", map(int, counts), strict=True))
