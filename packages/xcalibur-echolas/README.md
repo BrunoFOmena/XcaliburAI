@@ -30,6 +30,8 @@ The tree (`results/phylogeny/tree/phylogeny/strain_tree.treefile`) is a maximum-
 
 Why (issue #52): with only variable sites and no correction, the model overestimates the rate of change, the branch between clades saturates and a private SNP can be placed on an internal branch, which left some terminal branches near zero (about 2e-6 against 0.04 for samples with the same number of private SNPs). The ascertainment-bias correction `+ASC` is not used because IQ-TREE rejects it when a column is constant among the samples, which happens whenever every sample carries the ALT allele of a site (three such sites in the synthetic test data). Assumptions: every reference position that is not a VCF site counts as identical to the reference in every sample, including positions filtered out or without coverage; bases other than A/C/G/T in the reference are not counted. Each genotype is one alignment column (#123): a homozygous call is its base, a heterozygous call is the IUPAC code of its two bases (A/G is `R`, C/T is `Y`, and so on), which IQ-TREE reads as an ambiguity, and a missing or partial call is `N`. The original wrote a heterozygous call as the ALT base, the same as a homozygous ALT.
 
+Genotypes without exactly two alleles (haploid `1`, triploid `0/1/1`) are `N` in the alignment too: calls are diploid (`--ploidy 2`), so such a genotype means the ploidy changed, and `PHYLO_FASTA_GENERATION` writes how many it found to its log (#144). A reference base other than A/C/G/T leaves `0/0` and `0/1` as `N`, while `1/1` is the ALT base.
+
 ## Running environment
 
 The pipeline runs in either of two ways, with the same tool versions:
