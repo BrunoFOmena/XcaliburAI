@@ -105,6 +105,16 @@ with a package (the agents' prompts) and runs the pipeline jobs. With `XCALIBUR_
 wipes the directory only if an earlier run of the test created it and nothing else was added at its
 top level (`data/` and `workspace/` are the test's own and are wiped whole).
 
+The VCF check is exact: every inserted variant with its genotypes, and nothing else. Any seed must
+pass it, so the generator keeps its own noise from looking like a variant: a sample never gets the
+same sequencing error (same position, same base) in two reads (#115). Before, two reads with the
+same error at a contig end, where coverage is low, were called as a heterozygous SNP with seed 2.
+To run the pipeline on another dataset, set `XCALIBUR_E2E_SEED` (the CI runs the default seed):
+
+```bash
+XCALIBUR_E2E_SEED=2 make e2e
+```
+
 ## Originality
 
 XcaliburAI is an independent implementation. Do not copy code from other projects (including Lobster AI or nf-core) into this repository. Architectural ideas are fine; code is not. If you adapt anything, say so in the PR and check the license first.

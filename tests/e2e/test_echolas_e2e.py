@@ -15,6 +15,8 @@ Environment:
     XCALIBUR_E2E_WORKDIR      keep the data and workspace there (the CI uploads it on failure);
                               must be new, empty or left by an earlier run of this test
     XCALIBUR_E2E_TIMEOUT      seconds before the run is stopped (default 900)
+    XCALIBUR_E2E_SEED         seed of the synthetic dataset (default: make_synthetic.SEED);
+                              any seed must pass, the CI runs the default one (#115)
     NXF_CONDA_CACHEDIR        where Nextflow keeps the conda environments (cache it)
 """
 
@@ -90,6 +92,16 @@ def _prepare_workdir(root: Path) -> None:
     (root / MARKER).write_text("created by tests/e2e/test_echolas_e2e.py; safe to delete\n")
 
 
+def _seed() -> int:
+    value = os.environ.get("XCALIBUR_E2E_SEED", "").strip()
+    if not value:
+        return synth.SEED
+    try:
+        return int(value)
+    except ValueError:
+        pytest.fail(f"XCALIBUR_E2E_SEED={value!r} is not an integer")
+
+
 @pytest.fixture(scope="module")
 def run(tmp_path_factory) -> dict:
     """Generate the data, run the pipeline once and return the paths."""
@@ -98,7 +110,7 @@ def run(tmp_path_factory) -> dict:
     root = Path(base) if base else tmp_path_factory.mktemp("e2e")
     _prepare_workdir(root)
     data = root / "data"
-    variants = synth.generate(data)
+    variants = synth.generate(data, seed=_seed())
     workspace = root / "workspace"
 
     command = [
