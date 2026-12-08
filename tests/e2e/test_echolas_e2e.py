@@ -333,3 +333,11 @@ def test_constant_sites_are_the_callable_positions(run):
     assert 0.9 * genome < callable_ < genome  # contig ends have low coverage
     assert int(sites["constant_sites"]) == callable_ - int(sites["callable_positions_in_joint_vcf"])
     assert sites["min_samples_per_site"] == "5"  # 6 samples, at most 20% missing
+
+
+def test_tasks_run_with_pipefail(run):
+    """#150: every task script Nextflow wrote runs with pipefail."""
+    scripts = list((run["run_dir"] / "work").glob("*/*/.command.sh"))
+    assert scripts, "no task scripts in the work directory"
+    shebangs = {s.read_text().splitlines()[0] for s in scripts}
+    assert shebangs == {"#!/bin/bash -euo pipefail"}, shebangs
