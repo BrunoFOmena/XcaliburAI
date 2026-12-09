@@ -15,7 +15,12 @@ WORKFLOW_DIR = plugin().workflow_path.parent
 SCRIPT = WORKFLOW_DIR / "scripts" / "constant_sites.sh"
 MODULE = WORKFLOW_DIR / "modules" / "pca_phylogeny.nf"
 
-pytestmark = pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+
+def require_bash() -> None:
+    """Only the tests that run a script need bash; the NOTICE and rounding tests do not."""
+    if shutil.which("bash") is None:
+        pytest.skip("needs bash")
+
 
 # Stands in for `bcftools query`: each "VCF" already holds the query's output, one record
 # per line. GVCF lines: CHROM POS END ALT GT MIN_DP; joint VCF lines: CHROM POS REF.
@@ -41,6 +46,7 @@ def constant_sites(tmp_path: Path, reference: str, gvcfs: list[list[str]],
                    joint: list[str] = (), max_missing: str = "0.2",
                    bcftools: str | None = None) -> tuple[subprocess.CompletedProcess, dict]:
     """Runs the script; with ``bcftools`` unset, on query output through a fake bcftools."""
+    require_bash()
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     if bcftools:
@@ -247,6 +253,7 @@ cat "$last"
 
 def alignment(tmp_path: Path, records: list[str], samples: list[str],
               stderr: list[str] | None = None) -> dict[str, str]:
+    require_bash()
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
     fake = bin_dir / "bcftools"

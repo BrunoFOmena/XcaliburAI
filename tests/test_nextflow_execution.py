@@ -679,12 +679,15 @@ def fake_proc(tmp_path: Path, self_pid: int | None = None) -> Path:
     return root
 
 
-def fake_member(root: Path, pid: int, comm: str, state: str, pgrp: int, threads=1) -> None:
+def fake_member(
+    root: Path, pid: int, comm: str | bytes, state: str, pgrp: int, threads: int = 1
+) -> None:
     # Fields after "(comm)": state ppid pgrp session tty_nr ... num_threads is the 18th.
     rest = " ".join(["0"] * 13)
+    name = comm if isinstance(comm, bytes) else comm.encode()
     (root / str(pid)).mkdir()
     (root / str(pid) / "stat").write_bytes(
-        f"{pid} ({comm}) {state} 1 {pgrp} {pgrp} {rest} {threads} 0 0\n".encode()
+        f"{pid} (".encode() + name + f") {state} 1 {pgrp} {pgrp} {rest} {threads} 0 0\n".encode()
     )
 
 
@@ -719,6 +722,14 @@ def test_comm_that_is_not_utf8_does_not_break_the_helpers(tmp_path):
     root.mkdir()
     (root / "stat").write_bytes(b"1 (\xff\xfe x) S 0 5 5 " + b"0 " * 13 + b"2 0 0\n")
     assert _stat(root / "stat") == (b"S", 5, 2)
+
+
+def test_comm_that_is_not_utf8_does_not_break_the_group_check(tmp_path):
+    root = fake_proc(tmp_path)
+    fake_member(root, 10, b"\xff\xfe) (x", "Z", 77)
+    assert nextflow._group_has_live_member(77, str(root)) is False
+    fake_member(root, 11, b"\xff\xfe x", "S", 77)
+    assert nextflow._group_has_live_member(77, str(root)) is True
 
 
 @linux_proc

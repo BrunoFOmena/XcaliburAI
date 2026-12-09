@@ -102,7 +102,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-      - name: Cache conda environments and Nextflow
+      - name: Cache conda environments
         if: steps.scope.outputs.run == 'true'
         id: cache
         uses: actions/cache@v6
