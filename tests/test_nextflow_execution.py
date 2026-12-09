@@ -726,9 +726,10 @@ def test_comm_that_is_not_utf8_does_not_break_the_helpers(tmp_path):
 
 def test_comm_that_is_not_utf8_does_not_break_the_group_check(tmp_path):
     root = fake_proc(tmp_path)
-    fake_member(root, 10, b"\xff\xfe) (x", "Z", 77)
+    fake_member(root, 10, b"\xff\xfe x", "Z", 77)
     assert nextflow._group_has_live_member(77, str(root)) is False
-    fake_member(root, 11, b"\xff\xfe x", "S", 77)
+    # A ")" inside the comm: the fields are counted after the last one, not the first.
+    fake_member(root, 11, b"\xff\xfe) S 1 99 (x", "S", 77)
     assert nextflow._group_has_live_member(77, str(root)) is True
 
 
