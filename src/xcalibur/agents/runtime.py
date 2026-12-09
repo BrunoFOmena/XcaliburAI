@@ -244,8 +244,13 @@ class AgentLoop:
                 session.remember(current[1])
                 try:
                     session.write_audit(current[1])
-                except OSError:
+                except OSError as exc:
                     written.add(id(current[1]))
+                    # A stop request after the tool finished wins over the failed write:
+                    # the user asked to stop, and the result is kept in memory (#117).
+                    if self._late_interrupt is not None:
+                        interrupt, self._late_interrupt = self._late_interrupt, None
+                        raise interrupt from exc
                     raise
                 written.add(id(current[1]))
                 if self._late_interrupt is not None:
@@ -315,7 +320,9 @@ class AgentLoop:
             status = "ok"
         except ToolInterrupted as exc:
             # The tool finished, then the user asked to stop: keep its real result (the
-            # model must not run it again) and raise the interruption after the audit.
+            # model must not run it again) and raise the interruption after the audit. A
+            # second Ctrl+C before this call returns falls back to "may have run" (#79);
+            # _late_interrupt is reset by the next call, so it never leaks.
             self._late_interrupt = exc
             status = "interrupted"
             payload = _error(

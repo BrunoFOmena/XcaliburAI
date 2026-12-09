@@ -220,7 +220,11 @@ class ChatApp:
 
     def _status(self) -> str:
         config = self.provider.config
-        runs = [r for r in self.session.tool_calls if r.tool == "run_pipeline" and r.status == "ok"]
+        # A run interrupted after it ended still ran: its record has the run's outcome (#117).
+        runs = [
+            r for r in self.session.tool_calls
+            if r.tool == "run_pipeline" and (r.status == "ok" or "status" in (r.outcome or {}))
+        ]
         lines = [
             f"provider   {printable(config.provider)}",
             f"model      {printable(config.model)}",
@@ -263,10 +267,11 @@ def _call_line(record: ToolCallRecord) -> str:
     fails, so the line shows the run's own status (``✗ run_pipeline: run c1 failed``)."""
     tool = printable(record.tool)
     outcome = record.outcome or {}
-    if record.status == "ok" and record.tool == "run_pipeline" and "status" in outcome:
+    if record.tool == "run_pipeline" and "status" in outcome:
         run_id, status = printable(outcome.get("run_id", "?")), printable(outcome["status"])
-        mark = "✓" if status == "succeeded" else "✗"
-        return f"{mark} {tool}: run {run_id} {status}"
+        mark = "✓" if status == "succeeded" and record.status == "ok" else "✗"
+        late = " (interrupted after it ended)" if record.status == "interrupted" else ""
+        return f"{mark} {tool}: run {run_id} {status}{late}"
     mark = "✓" if record.status == "ok" else "✗"
     return f"{mark} {tool} ({record.status})"
 

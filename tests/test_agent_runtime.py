@@ -767,6 +767,32 @@ def test_interrupted_after_the_tool_finished_keeps_its_result_and_outcome(env, t
     assert len(session.tool_calls) == 2
 
 
+def test_a_late_interrupt_wins_over_a_failed_audit_write(env, tmp_path):
+    """The user asked to stop: the interruption reaches the caller, not the OSError (#117)."""
+    *_, context = env
+
+    class Args(ToolInput):
+        pass
+
+    def finished_then_stopped(args, ctx):
+        raise ToolInterrupted("SIGINT after the run", {"run_id": "r9", "status": "succeeded"})
+
+    tools = build_tool_registry(context.domains)
+    tools.register(Tool("late", "Ends, then Ctrl+C.", Args, finished_then_stopped))
+    provider = FakeProvider.scripted(
+        Completion(text="", tool_calls=[ToolCall("c1", "late", {})])
+    )
+    session_dir = tmp_path / "s"
+    (session_dir / "audit.jsonl").mkdir(parents=True)  # the audit file cannot be written
+    session = Session(directory=session_dir)
+    with pytest.raises(ToolInterrupted) as caught:
+        AgentLoop(provider, tools, context).run("go", session)
+    assert isinstance(caught.value.__cause__, OSError)
+    late, _ = result_of(session, 0)
+    assert late["error"]["result"]["status"] == "succeeded"
+    assert session.tool_calls[0].outcome == {"run_id": "r9", "status": "succeeded"}
+
+
 def test_interrupted_during_confirmation_says_nothing_ran(env):
     *_, engine, context = env
 

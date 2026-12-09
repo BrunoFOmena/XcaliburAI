@@ -4,13 +4,15 @@ import json
 import stat
 import threading
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from xcalibur import cli
 from xcalibur.agents.confirmation import ConfirmationRequest
-from xcalibur.chat import ChatApp
+from xcalibur.agents.session import ToolCallRecord
+from xcalibur.chat import ChatApp, _call_line
 from xcalibur.llm.base import ProviderConfig
 from xcalibur.llm.fake import FakeProvider, tool_call
 from xcalibur.manifest import DomainManifest
@@ -411,6 +413,37 @@ def test_chat_run_interrupted_after_nextflow_ended_keeps_its_outcome(
     assert content["result"]["status"] == "succeeded" and content["result"]["run_id"] == "c1"
     assert content["result"]["interrupted"] == "SIGINT"
     assert "may have run partly" not in result.content
+
+
+def test_chat_status_counts_a_run_interrupted_after_it_ended(env, chat, capsys, monkeypatch):
+    interrupt_after_nextflow_ends(monkeypatch)
+    replies = [tool_call("run_pipeline", **run_args(env)), "ok"]
+    chat(replies, ["run it", "y", "/status"])
+    out = capsys.readouterr().out
+    assert "runs       1 started in this session" in out
+    audits = list((env["ws"] / "sessions").glob("*/audit.jsonl"))
+    entry = json.loads(audits[0].read_text().splitlines()[0])
+    stamp = datetime.now(UTC)
+    record = ToolCallRecord(
+        step=1, call_id="c", tool="run_pipeline", arguments={}, status="interrupted",
+        started_at=stamp, finished_at=stamp, outcome=entry["outcome"],
+    )
+    assert _call_line(record) == "✗ run_pipeline: run c1 succeeded (interrupted after it ended)"
+
+
+def test_run_ctrl_c_while_outputs_are_listed_still_reports_the_run(env, capsys, monkeypatch):
+    """The run ended normally; a Ctrl+C while its outputs are read (#117 audit)."""
+
+    def stopped(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cli, "read_results", stopped)
+    assert run(env, "--run-id", "lst", "--json") == 130
+    captured = capsys.readouterr()
+    data = json.loads(captured.out)
+    assert data["status"] == "succeeded" and data["interrupted"] == "SIGINT"
+    assert "outputs" not in data
+    assert "interrupted (SIGINT) after run lst had ended: succeeded" in captured.err
 
 
 def test_chat_confirmation_shows_the_profile(env, chat, capsys):

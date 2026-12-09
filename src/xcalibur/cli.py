@@ -408,10 +408,15 @@ def _cmd_run(args: argparse.Namespace, dry_run: bool) -> int:
         outputs = read_results(RunIdArgs(run_id=result["run_id"]), ctx)
     except ToolError:
         outputs = None
+    except KeyboardInterrupt:
+        # The run has ended and its record is written: still report it, without outputs.
+        outputs = None
+        interrupted = interrupted or "SIGINT"
 
     code = EXIT_OK if result["status"] == "succeeded" else EXIT_FAILED
     if interrupted is not None:
         code = EXIT_INTERRUPTED
+        result = {**result, "interrupted": interrupted}
         print(
             err_style(
                 "warn",
@@ -552,6 +557,8 @@ def main(argv: list[str] | None = None) -> int:
         return _main(argv)
     except RunInterrupted as exc:
         # The run had already ended on its own; say how, so the record is not a surprise.
+        # `xcalibur run` reports it itself (run_pipeline turns it into ToolInterrupted,
+        # #117); this stays for any other path that calls the engine directly.
         result = exc.result
         print(
             f"\ninterrupted ({exc.signal_name}) after run {result.run_id} had ended: "

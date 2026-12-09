@@ -92,7 +92,7 @@ Common options: `--workspace DIR` (default: the current directory), `--nextflow 
 | `0` | Success |
 | `1` | The run failed or was cancelled (Ctrl+C or SIGTERM while Nextflow runs cancels the run), Nextflow is missing, or an unexpected error |
 | `2` | Wrong usage or invalid parameters/inputs (nothing ran) |
-| `130` | Interrupted: Ctrl+C outside a run, or a Ctrl+C or SIGTERM that arrived after Nextflow had already ended on its own (the run keeps its real status, printed as usual; with `--json` it carries `"interrupted": "SIGINT"` or `"SIGTERM"`) |
+| `130` | Interrupted: Ctrl+C outside a run, or a Ctrl+C or SIGTERM that arrived after Nextflow had already ended on its own, while xcalibur was finishing the run (the run keeps its real status, printed as usual; with `--json` it carries `"interrupted": "SIGINT"` or `"SIGTERM"`). A Ctrl+C while the outputs are listed afterwards also exits 130 with the run reported; a SIGTERM then ends the process with the system's default (143), the record already written |
 
 Errors are one line on stderr, never a traceback (`XCALIBUR_DEBUG=1` shows it). With `--json`, every error (usage errors included) is also printed on stdout as `{"status": "error", "error": {"type": ..., "message": ...}}`, with the same exit code.
 
