@@ -104,9 +104,21 @@ def test_a_huge_exponent_is_never_grounded_and_does_not_crash():
     assert ungrounded_numbers("1e400 and 1 x 10^400", [{"a": 1.0}]) == ["1e400", "1 x 10^400"]
 
 
-def test_a_fractional_exponent_is_not_cut_to_its_integer_part():
-    assert "1.5 x 10^-7" not in numbers_in_text("1.5 x 10^-7.5")
-    assert "1e-7" not in numbers_in_text("1e-7.5")
+def test_a_fractional_exponent_is_reported_whole_and_untraced():
+    assert numbers_in_text("1.5 x 10^-7.5 and 1e-7.5") == ["1.5 x 10^-7.5", "1e-7.5"]
+    assert ungrounded_numbers("p = 1e-7.5", [{"a": 5, "b": 1e-7}]) == ["1e-7.5"]
+
+
+def test_lists_of_exponents_keep_their_first_value_checked():
+    assert ungrounded_numbers("[1e-5,2e-5]", [{"a": 9}]) == ["1e-5"]
+    assert ungrounded_numbers("7.2e-7,8e-7", [{"a": 7.2e-7, "b": 8e-7}]) == []
+
+
+@pytest.mark.parametrize("infinite", [float("inf"), float("-inf"), float("nan")])
+def test_a_non_finite_result_grounds_nothing(infinite):
+    """Found in the re-audit of #118: ulp(inf) is inf, which matched every number."""
+    assert ungrounded_numbers("42.7 e 9684.3", [{"a": infinite}]) == ["42.7", "9684.3"]
+    assert ungrounded_numbers("42.7", [{"a": infinite, "b": 42.71}]) == []
 
 
 def test_a_zero_in_prose_needs_a_zero_in_the_results():

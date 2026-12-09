@@ -51,14 +51,19 @@ from typing import Any
 _NUMBER = re.compile(r"(?<![\w.,/#-])-?\d+(?:[.,]\d+)*(?![\w])")
 # Scientific notation (1e-5, 2.3E+4, 1,5e-3) is one number, read before _NUMBER so that it
 # is not split into its mantissa and exponent.
-_EXPONENT = re.compile(r"(?<![\w.,/#-])(-?\d+)(?:[.,](\d+))?[eE]([-+]?\d+)(?![\w]|[.,]\d)")
+_EXPONENT = re.compile(r"(?<![\w.,/#-])(-?\d+)(?:[.,](\d+))?[eE]([-+]?\d+)(?![\w]|\.\d)")
 # The "× 10" form of scientific notation (7.2 × 10⁻⁷, 7,2 x 10^-7, 7.2·10^-7, 7.2*10^-7),
 # also read before _NUMBER. The exponent is required: "3 x 10" is a product, not a number.
 _SUPERSCRIPT_DIGITS = "\u2070\u00b9\u00b2\u00b3\u2074-\u2079"
 _TIMES_TEN = re.compile(
     r"(?<![\w.,/#-])(-?\d+)(?:[.,](\d+))?\s*[×xX·*]\s*10"
     rf"(?:\^\s*([-+\u2212]?\d+)|([\u207a\u207b]?[{_SUPERSCRIPT_DIGITS}]+))"
-    rf"(?![\w{_SUPERSCRIPT_DIGITS}]|[.,]\d)"
+    rf"(?![\w{_SUPERSCRIPT_DIGITS}]|\.\d)"
+)
+# A fractional exponent (1e-7.5, 1.5 x 10^-7.5) is not a number this module reads: the
+# whole token is reported as untraced, never cut to its integer exponent (#118).
+_FRACTIONAL_EXPONENT = re.compile(
+    r"(?<![\w.,/#-])-?\d+(?:[.,]\d+)?(?:[eE]|\s*[×xX·*]\s*10\^\s*)[-+\u2212]?\d+\.\d+(?!\w)"
 )
 _SUPERSCRIPTS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻\u2212", "0123456789+--")
 # A zero matches a nonzero source only if the source is at least this fraction of the
@@ -110,6 +115,9 @@ def mentions(text: str) -> list[Mention]:
     cleaned = _ENUMERATION.sub(r"\1", text)
     found: list[tuple[int, Mention]] = []
     taken: list[tuple[int, int]] = []
+    for match in _FRACTIONAL_EXPONENT.finditer(cleaned):
+        found.append((match.start(), Mention(match.group(0), ((math.inf, 0),), False)))
+        taken.append(match.span())
     scientific = [(m, m.group(3)) for m in _EXPONENT.finditer(cleaned)]
     scientific += [(m, m.group(3) or m.group(4)) for m in _TIMES_TEN.finditer(cleaned)]
     for match, power in scientific:
@@ -189,8 +197,10 @@ def _matches(number: float, decimals: int, pool: list[float]) -> bool:
     # The slack covers float error only, so it scales with the values compared: a fixed
     # 1e-9 let any value near 1e-9 match another of that scale, and one relative to the
     # half place broke ties of large values (9684.34635 shown as 9684.3464) (#118).
+    # Infinite values are skipped: their ulp is infinite and would match anything.
     return any(
-        abs(number - v) <= half + 4 * math.ulp(max(abs(number), abs(v))) for v in pool
+        math.isfinite(v) and abs(number - v) <= half + 4 * math.ulp(max(abs(number), abs(v)))
+        for v in pool
     )
 
 
