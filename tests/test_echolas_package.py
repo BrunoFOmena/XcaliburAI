@@ -77,3 +77,31 @@ def test_mit_notice_and_attribution_are_shipped():
     notice = (WORKFLOW_DIR / "NOTICE.md").read_text(encoding="utf-8")
     assert "MIT License" in notice
     assert "https://github.com/MCamposDA/ECHOLAS" in notice
+
+
+def _process_shell() -> list[str]:
+    text = (WORKFLOW_DIR / "nextflow.config").read_text(encoding="utf-8")
+    block = re.search(r"^process\s*\{(.*?)^\}", text, re.S | re.M).group(1)
+    shell = re.search(r"^\s*shell\s*=\s*\[(.*?)\]", block, re.M)
+    assert shell, "nextflow.config sets no process.shell"
+    return re.findall(r"'([^']*)'", shell.group(1))
+
+
+def test_processes_run_with_pipefail():
+    """#150: Nextflow's default `bash -ue` reports only the last command of a pipe, so a
+    failing `bwa mem | samtools sort` could pass an empty BAM on."""
+    assert _process_shell() == ["/bin/bash", "-euo", "pipefail"]
+    # No process sets its own shell and loses the option.
+    assert not re.search(r"^\s*shell\s", _workflow_sources(), re.M)
+
+
+def test_a_failure_inside_a_pipe_fails_under_the_process_shell():
+    import shutil
+    import subprocess
+
+    if shutil.which("bash") is None:
+        pytest.skip("needs bash")
+    flags = _process_shell()[1:]
+    script = "false | cat > /dev/null"
+    assert subprocess.run(["bash", "-ue", "-c", script]).returncode == 0  # noqa: S603, S607
+    assert subprocess.run(["bash", *flags, "-c", script]).returncode != 0  # noqa: S603, S607

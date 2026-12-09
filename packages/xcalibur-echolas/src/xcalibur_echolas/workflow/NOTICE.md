@@ -16,6 +16,10 @@ Changes made for XcaliburAI with no change to the scientific logic:
   it from the name. The original rule cut the name at the first `.`, removed every `_1`,
   `_2`, `_R1` and `_R2`, and looked for the mate anywhere in the name.
 - `nextflow.config`: a `params` block with the defaults (`mode`, `raw_data`, `reference`).
+- `nextflow.config` (#150): processes run with `bash -euo pipefail` instead of Nextflow's
+  `bash -ue`, so a command that fails inside a pipe (`bwa mem | samtools sort`, the
+  `bcftools` filters, `unzip -p | awk` of the FastQC report) fails the task instead of
+  passing an empty or partial output on.
 - `modules/pca_phylogeny.nf`: helper scripts are resolved from `${projectDir}/scripts/`,
   so the pipeline runs from any launch directory.
 - `modules/trimming_qc.nf` (#99): the per-sample qualities are grouped with
