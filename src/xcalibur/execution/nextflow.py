@@ -102,7 +102,8 @@ class NextflowEngine:
         # signal can leave Nextflow running or skip the provenance record.
         with _CancelRequest() as cancel:
             result = self._execute(spec, command, cancel)
-        # The handlers are restored: a signal from now on reaches the caller directly. One
+        # The handlers are restored, all of them before any signal could run one (#116):
+        # a signal from now on reaches the caller directly. One
         # that came after Nextflow ended on its own (while the group was swept or the
         # record written) did not cancel anything, but must not be lost either (#55).
         if cancel.requested and result.status != "cancelled":
@@ -399,9 +400,41 @@ class _CancelRequest:
         return self
 
     def __exit__(self, *exc: object) -> None:
-        for sig, previous in self._previous.items():
-            signal.signal(sig, previous if previous is not None else signal.SIG_DFL)
+        if not self._previous:
+            return
+        # Restore every handler even if a signal runs one of them midway (#116): a Ctrl+C
+        # between two restorations would raise KeyboardInterrupt from the first one and
+        # leave the other signal bound to this finished request. Blocking both signals
+        # keeps one sent to this thread pending until the mask is lifted, but the mask is
+        # per thread: with another thread alive (the log follower of FollowingEngine) the
+        # kernel can deliver it there, and Python still runs the handler here at the next
+        # check. So each restoration also runs in the ``finally`` of the one before.
+        items = [
+            (sig, previous if previous is not None else signal.SIG_DFL)
+            for sig, previous in self._previous.items()
+        ]
         self._previous.clear()
+        if hasattr(signal, "pthread_sigmask"):
+            mask = signal.pthread_sigmask(signal.SIG_BLOCK, self._SIGNALS)
+            try:
+                _restore_each(items)
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        else:
+            _restore_each(items)
+
+
+def _restore_each(items: list[tuple[int, object]]) -> None:
+    """Restore the handlers one by one, each in the ``finally`` of the one before, so an
+    exception raised by a signal after one restoration still restores the rest. A second
+    signal while the ``finally`` runs can still cut it short: this is best effort."""
+    if not items:
+        return
+    (sig, handler), rest = items[0], items[1:]
+    try:
+        signal.signal(sig, handler)
+    finally:
+        _restore_each(rest)
 
 
 def _render(value: object) -> str:
