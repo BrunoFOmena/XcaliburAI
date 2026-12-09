@@ -23,11 +23,13 @@ from xcalibur_echolas.results import (
 )
 from xcalibur_echolas.tools import (
     CALLABLE,
+    CONSTANT,
     EIGENVAL,
     TREEFILE,
     VCF_SETS,
     RunArgs,
     VcfArgs,
+    caveats,
     pca_summary,
     run_summary,
     tree_summary,
@@ -203,15 +205,49 @@ def test_bad_callable_sites_are_errors(tmp_path, text, error):
         read_callable_sites(tmp_path / "c.tsv")
 
 
+def branch_caveat(summary):
+    return next(c for c in summary["caveats"] if c["code"] == "branch_lengths")["message"]
+
+
 def test_a_run_before_125_has_no_sites_and_keeps_the_old_caveat(tmp_path):
     ctx = make_run(tmp_path, skip=("callable_sites.tsv",))
+    # A run of #52 published the constant sites, but not the callable ones of #125.
+    (tmp_path / "runs" / "r1" / CONSTANT).write_text("1000,900,950,1100\n")
     summary = run_summary(RunArgs(run_id="r1"), ctx)
     assert summary["tree"]["sites"] is None and summary["missing"] == []
-    caveat = next(c for c in summary["caveats"] if c["code"] == "branch_lengths")
-    assert "predates #125" in caveat["message"]
+    assert summary["tree"]["length_model"] == "per_genome_site"
+    assert "predates #125" in branch_caveat(summary)
+    assert "per genome site" in branch_caveat(summary)
     summary = run_summary(RunArgs(run_id="r1"), make_run(tmp_path / "new"))
-    caveat = next(c for c in summary["caveats"] if c["code"] == "branch_lengths")
-    assert "callable" in caveat["message"] and "predates" not in caveat["message"]
+    assert summary["tree"]["length_model"] == "per_callable_site"
+    assert "callable" in branch_caveat(summary) and "predates" not in branch_caveat(summary)
+
+
+def test_a_run_before_52_gets_the_snp_only_caveat(tmp_path):
+    """No constant_sites.txt: the tree saw the SNPs alone (#119)."""
+    ctx = make_run(tmp_path, skip=("callable_sites.tsv",))
+    summary = run_summary(RunArgs(run_id="r1"), ctx)
+    assert summary["tree"]["length_model"] == "snp_only"
+    message = branch_caveat(summary)
+    assert "predates #52" in message and "SNP alignment alone" in message
+    assert "topology is less reliable" in message and "per genome site" not in message
+    assert "almost all of them variable" in message
+    assert [c["code"] for c in summary["caveats"]].count("branch_lengths") == 1
+
+
+def test_an_unknown_length_model_gets_a_neutral_caveat():
+    tree = {"unsupported_splits": 0, "split_count": 3, "sites": None}
+    message = next(c["message"] for c in caveats({"tree": tree})
+                   if c["code"] == "branch_lengths")
+    assert "unknown" in message and "predates" not in message
+
+
+def test_the_length_model_ignores_a_constant_sites_link_outside_the_run(tmp_path):
+    outside = tmp_path / "elsewhere.txt"
+    outside.write_text("1,2,3,4\n")
+    ctx = make_run(tmp_path, skip=("callable_sites.tsv",))
+    (tmp_path / "runs" / "r1" / CONSTANT).symlink_to(outside)
+    assert run_summary(RunArgs(run_id="r1"), ctx)["tree"]["length_model"] == "snp_only"
 
 
 def test_tools_are_registered_grounded_and_read_only_by_run_id():
@@ -235,6 +271,7 @@ def test_tools_match_the_readers(tmp_path):
     assert tree_summary(RunArgs(run_id="r1"), ctx) == {
         **summarize_tree(next(run_dir.glob(TREEFILE))),
         "sites": read_callable_sites(run_dir / CALLABLE),
+        "length_model": "per_callable_site",
     }
 
 

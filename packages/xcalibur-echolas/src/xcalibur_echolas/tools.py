@@ -37,6 +37,7 @@ EIGENVAL = "results/pca/**/*.eigenval"
 EIGENVEC = "results/pca/**/*.eigenvec"
 TREEFILE = "results/phylogeny/tree/**/*.treefile"
 CALLABLE = "results/phylogeny/callable_sites.tsv"
+CONSTANT = "results/phylogeny/constant_sites.txt"
 
 
 class RunArgs(ToolInput):
@@ -75,7 +76,25 @@ def tree_summary(args: RunArgs, ctx: ToolContext) -> dict[str, Any]:
         tree["sites"] = None
     else:
         tree["sites"] = _read(read_callable_sites, callable_file)
+    tree["length_model"] = _length_model(run_dir, tree["sites"] is not None)
     return tree
+
+
+def _length_model(run_dir: Path, has_callable_sites: bool) -> str:
+    """What the run's branch lengths measure, from the files its tree step left (#119).
+
+    ``per_callable_site``: SNPs plus the callable invariant sites (#125).
+    ``per_genome_site``: SNPs plus every reference position outside the VCF (#52), whose
+    run published ``constant_sites.txt`` but no ``callable_sites.tsv``.
+    ``snp_only``: neither file, a run from before #52: the tree saw the SNPs alone.
+    """
+    if has_callable_sites:
+        return "per_callable_site"
+    try:
+        _one_file(run_dir, CONSTANT, "constant sites")
+    except ToolError:
+        return "snp_only"
+    return "per_genome_site"
 
 
 def run_summary(args: RunArgs, ctx: ToolContext) -> dict[str, Any]:
@@ -134,14 +153,15 @@ def caveats(summary: dict[str, Any]) -> list[dict[str, str]]:
             out.append({"code": "weak_splits", "message": (
                 f"{tree['unsupported_splits']} of {tree['split_count']} splits are not "
                 "supported (SH-aLRT < 80 or UFBoot < 95): do not present them as groups.")})
-        if tree.get("sites"):
+        model = tree.get("length_model")
+        if model == "per_callable_site":
             out.append({"code": "branch_lengths", "message": (
                 "Branch lengths are substitutions per site: the SNP alignment plus the "
                 "invariant callable sites (GTR+G with IQ-TREE -fconst, issues #52 and #125), "
                 "so they are very small numbers. Callable sites are those covered with "
                 "enough depth in most samples (tree.sites holds the limits and counts); "
                 "regions without coverage are not counted.")})
-        else:
+        elif model == "per_genome_site":
             out.append({"code": "branch_lengths", "message": (
                 "Branch lengths are substitutions per genome site: the SNP alignment plus "
                 "the reference's invariant sites (GTR+G with IQ-TREE -fconst, issue #52), "
@@ -149,6 +169,20 @@ def caveats(summary: dict[str, Any]) -> list[dict[str, str]]:
                 "outside the VCF, filtered or uncovered ones included, is taken as identical "
                 "to the reference, so divergence can be underestimated where filtering or "
                 "low coverage removed sites.")})
+        elif model == "snp_only":
+            out.append({"code": "branch_lengths", "message": (
+                "This run predates #52: the tree was built from the SNP alignment alone, "
+                "without the genome's invariant sites, so branch lengths are substitutions "
+                "per alignment site (almost all of them variable). They are inflated, can "
+                "saturate between clades or leave a terminal branch near zero, and cannot "
+                "be compared with genome-wide distances or with newer runs. Without that "
+                "correction a private SNP can also land on an internal branch, so the "
+                "topology is less reliable than in newer runs: present only well-supported "
+                "splits, and do not interpret the lengths.")})
+        else:
+            out.append({"code": "branch_lengths", "message": (
+                "What the branch lengths measure in this run is unknown: do not interpret "
+                "them; present only the topology and the support values.")})
     out.append({"code": "ploidy", "message": (
         "Variants were called as diploid (HaplotypeCaller --ploidy 2); Leishmania is "
         "often aneuploid, so heterozygosity and allele balance can be biased.")})
@@ -178,8 +212,9 @@ TOOLS: tuple[Tool, ...] = (
     Tool(
         "read_tree",
         "Maximum-likelihood tree of an ECHOLAS run: leaves, splits with SH-aLRT/UFBoot "
-        "support and whether each is supported, branch lengths, and the callable and "
-        "constant sites behind the lengths.",
+        "support and whether each is supported, branch lengths, the callable and "
+        "constant sites behind the lengths, and length_model (what the lengths measure "
+        "in this run: per_callable_site, per_genome_site or snp_only).",
         RunArgs, tree_summary, grounded=True,
     ),
 )
