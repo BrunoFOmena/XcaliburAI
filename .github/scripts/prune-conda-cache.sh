@@ -24,14 +24,14 @@ fi
 
 # Names of the cache entries the tasks activated ("<cache>/<name>" in a .command.run).
 # A task script may escape characters of the path (a space as "\ "), so it is unescaped
-# first. The name is the last path component, taken with sed: counting the prefix length
-# with ${#cache} (characters) and cutting with cut -c (bytes in GNU coreutils) disagree
-# on a non-ASCII path.
+# first, by sed reading the scripts one by one: a script without a final newline does not
+# join its last line to the next one's first, as cat would. The name is the last path
+# component, taken with sed: counting the prefix length with ${#cache} (characters) and
+# cutting with cut -c (bytes in GNU coreutils) disagree on a non-ASCII path.
 pattern=$(printf '%s/' "$cache" | sed 's/[][\.*^$+?(){}|]/\\&/g')
 used=$(
     find "$root" -path '*/work/*/*/.command.run' -type f -print0 2>/dev/null \
-        | xargs -0 -r cat -- 2>/dev/null \
-        | sed 's/\\\(.\)/\1/g' \
+        | xargs -0 -r sed -e 's/\\\(.\)/\1/g' -- 2>/dev/null \
         | grep -oE -- "${pattern}[^/\"' [:space:]]+" \
         | sed 's|.*/||' \
         | sort -u || true
@@ -45,6 +45,11 @@ entries=()
 for entry in "$cache"/*; do
     [ -e "$entry" ] && entries+=("$entry")
 done
+# Leave before expanding an empty array: with set -u, bash before 4.4 (macOS) fails on it.
+if [ "${#entries[@]}" -eq 0 ]; then
+    echo "conda cache $cache is empty; nothing to prune"
+    exit 0
+fi
 # Second guard: names were found, but none is an entry of the cache. Something does not
 # match (a path written differently), so nothing is removed rather than everything.
 matched=0

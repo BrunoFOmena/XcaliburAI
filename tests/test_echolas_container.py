@@ -169,6 +169,24 @@ def test_releases_publish_the_image_the_pipeline_asks_for():
     assert "check-tools.sh" in script and "gh release edit" in script
 
 
+def docker_actions(workflow: Path) -> dict[str, set[str]]:
+    """Major versions of each docker/* action a workflow uses, by action."""
+    found: dict[str, set[str]] = {}
+    for action, ref in re.findall(r"uses:\s*(docker/[\w-]+)@(\S+)", workflow.read_text("utf-8")):
+        found.setdefault(action, set()).add(ref.split(".")[0])
+    return found
+
+
+def test_the_release_uses_the_docker_actions_the_ci_tests():
+    # The release workflow runs only on a release, so no PR exercises it (#134): it must use
+    # the majors of setup-buildx and build-push that the CI's image build runs on every PR.
+    release = docker_actions(RELEASE)
+    ci = docker_actions(ROOT / ".github" / "workflows" / "ci.yml")
+    for action in ("docker/setup-buildx-action", "docker/build-push-action"):
+        assert len(release[action]) == 1, release[action]
+        assert release[action] == ci[action], action
+
+
 def meta(tag: str, root: Path = ROOT) -> subprocess.CompletedProcess:
     return subprocess.run(  # noqa: S603 - fixed script, test arguments
         ["bash", str(META), tag], cwd=root, capture_output=True, text=True

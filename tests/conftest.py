@@ -8,8 +8,11 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def _no_network(monkeypatch):
-    """No test may reach the network (LLM tests use a simulated HTTP transport)."""
+def _no_network(request, monkeypatch):
+    """No test may reach the network (LLM tests use a simulated HTTP transport), except the
+    opt-in check against a real model (marker ``llm``, issue #67)."""
+    if request.node.get_closest_marker("llm") is not None:
+        return
 
     def blocked(*args, **kwargs):
         raise RuntimeError("network access is blocked in tests")

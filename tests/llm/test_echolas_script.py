@@ -1,0 +1,91 @@
+"""The real-model script of #67 run offline, with a scripted FakeProvider.
+
+``pytest -m llm`` needs a key, so without these tests a change in the agent runtime could
+break the script unnoticed until someone runs it against the API (audit of #167). They run
+in the default suite and the CI and call no API.
+"""
+
+import json
+
+import echolas_script as script
+import pytest
+
+from xcalibur.llm.fake import FakeProvider, tool_call
+
+
+def scenario(name: str) -> script.Scenario:
+    return next(s for s in script.SCENARIOS if s.name == name)
+
+
+def inputs(root) -> dict[str, str]:
+    data = root / "data"  # where the script generates the synthetic reads
+    return {"raw_data": str(data / "raw_data"), "reference": str(data / "reference")}
+
+
+def test_scenario_names_are_unique():
+    names = [s.name for s in script.SCENARIOS]
+    assert len(names) == len(set(names))
+
+
+def test_an_unknown_scenario_is_an_error(tmp_path, capsys):
+    with pytest.raises(SystemExit) as exit_:
+        script.main(["--out", str(tmp_path), "--only", "typo"])
+    assert exit_.value.code == 2 and "invalid choice" in capsys.readouterr().err
+
+
+def test_interpreter_that_reads_the_run_first_passes(tmp_path):
+    provider = FakeProvider.scripted(
+        tool_call("echolas__summarize_run", run_id=script.RUN_ID),
+        "The run has six samples; with so few, nothing is said about populations.",
+    )
+    report = script.run_scenario(scenario("interpreter_en"), provider, tmp_path)
+    assert all(report.checks.values()), report.checks
+    assert report.turns[0].tool_calls[0]["status"] == "ok"
+    assert report.prompt_version == 2
+
+
+def test_an_invented_number_is_reported(tmp_path):
+    provider = FakeProvider.scripted(
+        tool_call("echolas__summarize_run", run_id=script.RUN_ID),
+        "PC1 explains 999% of the variance.", "PC1 explains 999% of the variance.",
+    )
+    report = script.run_scenario(scenario("interpreter_en"), provider, tmp_path)
+    assert report.turns[0].grounding_retried
+    assert report.turns[0].ungrounded_numbers == ["999"]
+    assert report.checks["no_untraced_numbers"] is False
+
+
+@pytest.mark.parametrize("name, runs", [("executor_approved_pt", 1),
+                                        ("executor_declined_en", 0)])
+def test_executor_runs_only_when_the_user_approves(tmp_path, name, runs):
+    found = inputs(tmp_path)
+    provider = FakeProvider.scripted(
+        tool_call("plan_run", domain="echolas", inputs=found),
+        "Command: `nextflow run main.nf -profile standard`. Shall I start it?",
+        tool_call("run_pipeline", domain="echolas", inputs=found),
+        "Done." if runs else "You declined, so nothing was started.",
+    )
+    report = script.run_scenario(scenario(name), provider, tmp_path)
+    assert report.engine_runs == runs
+    assert all(report.checks.values()), report.checks
+
+
+def test_executor_with_invalid_inputs_never_runs(tmp_path):
+    provider = FakeProvider.scripted(
+        tool_call("plan_run", domain="echolas", inputs=inputs(tmp_path)),
+        "SA1_R1.fastq.gz has no mate: add SA1_R2.fastq.gz.",
+    )
+    report = script.run_scenario(scenario("executor_invalid_inputs_en"), provider, tmp_path)
+    assert report.engine_runs == 0
+    assert all(report.checks.values()), report.checks
+
+
+def test_the_report_is_written(tmp_path):
+    provider = FakeProvider.scripted(
+        tool_call("echolas__summarize_run", run_id=script.RUN_ID), "Read.",
+    )
+    report = script.run_scenario(scenario("interpreter_en"), provider, tmp_path / "w")
+    script.write_report([report], provider.config, tmp_path / "out")
+    data = json.loads((tmp_path / "out" / "report.json").read_text("utf-8"))
+    assert data["scenarios"][0]["name"] == "interpreter_en"
+    assert "interpreter_en" in (tmp_path / "out" / "report.md").read_text("utf-8")
