@@ -1,0 +1,96 @@
+"""Grounded numbers: the "× 10" notation and zeros against tiny values (#118)."""
+
+import pytest
+
+from xcalibur.agents.grounding import numbers_in_text, ungrounded_numbers
+
+BRANCH = {"total_branch_length": 7.2075e-07}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "7.2 × 10⁻⁷",
+        "7,2 x 10^-7",
+        "7.2·10^-7",
+        "7.2*10^-7",
+        "7,2 X 10^−7",  # the minus sign (U+2212)
+        "7.2075 × 10⁻⁷",
+        "72 × 10⁻⁸",
+    ],
+)
+def test_times_ten_notation_is_one_number(text):
+    assert numbers_in_text(f"total length {text} subst./site") == [text]
+    assert ungrounded_numbers(f"O comprimento total é {text}.", [BRANCH]) == []
+
+
+@pytest.mark.parametrize("text", ["7.3 × 10⁻⁷", "8 x 10^-7", "1 × 10⁻⁹", "7.2 × 10⁻⁶"])
+def test_wrong_times_ten_values_are_still_caught(text):
+    assert ungrounded_numbers(f"Total length {text}.", [BRANCH]) == [text]
+
+
+def test_times_ten_with_a_positive_exponent():
+    data = {"sites": 23180}
+    assert ungrounded_numbers("2.3 × 10⁴ sites (2,3 x 10^+4)", [data]) == []
+    assert ungrounded_numbers("2.4 × 10⁴ sites", [data]) == ["2.4 × 10⁴"]
+
+
+def test_a_product_without_exponent_is_two_numbers():
+    assert numbers_in_text("a 3 x 10 grid") == ["3", "10"]
+
+
+@pytest.mark.parametrize(
+    "text", ["7.2075e-07", "7,2075e-7", "7.2e-7", "0,00000072"]
+)
+def test_e_notation_still_matches(text):
+    """The cases checked in the re-audit of #111 (#52) keep passing."""
+    assert ungrounded_numbers(f"Total length {text}.", [BRANCH]) == []
+
+
+@pytest.mark.parametrize("text", ["7.3e-7", "8e-7", "1e-9"])
+def test_e_notation_still_catches_wrong_values(text):
+    assert ungrounded_numbers(f"Total length {text}.", [BRANCH]) == [text]
+
+
+@pytest.mark.parametrize("text", ["0", "0.0", "0,000", "zero"])
+def test_a_zero_does_not_stand_for_a_tiny_value(text):
+    assert ungrounded_numbers(f"O comprimento total é {text}.", [BRANCH]) == [text]
+
+
+@pytest.mark.parametrize(
+    "text, value, grounded",
+    [
+        ("0", 0, True),
+        ("0", 0.0, True),
+        ("0", 0.3, True),  # rounds to 0 at the precision shown
+        ("0", 0.01, True),  # a hundredth of the last place shown
+        ("0", 0.004, False),
+        ("0.0", 0.04, True),
+        ("0.0", 0.0004, False),
+        ("0", -0.2, True),
+        ("0", 0.6, False),  # does not round to 0
+    ],
+)
+def test_zero_rule(text, value, grounded):
+    assert (ungrounded_numbers(f"x = {text}", [{"x": value}]) == []) is grounded
+
+
+def test_counts_and_percentages_of_zero_still_match_a_zero():
+    data = {"samples_failed": 0, "missing_percent": 0.0, "variants": 12}
+    assert ungrounded_numbers("0 amostras falharam e 0% de dados faltantes.", [data]) == []
+    assert ungrounded_numbers("Nenhuma amostra falhou (zero).", [data]) == []
+
+
+def test_values_near_1e_9_are_not_matched_by_an_absolute_slack():
+    assert ungrounded_numbers("x = 1e-9", [{"x": 0}]) == ["1e-9"]
+    assert ungrounded_numbers("x = 3e-10", [{"x": 3.4e-10}]) == []
+    assert ungrounded_numbers("x = 3e-10", [{"x": 1.2e-9}]) == ["3e-10"]
+
+
+def test_rounding_at_the_edge_still_matches():
+    assert ungrounded_numbers("78.2 and 78.1", [{"a": 78.15}]) == []
+    assert ungrounded_numbers("0.3", [{"a": 0.25}]) == []
+
+
+def test_the_user_message_still_grounds_a_zero():
+    assert ungrounded_numbers("Com limiar 0, nada muda.", ["e com limiar 0?", BRANCH]) == []
