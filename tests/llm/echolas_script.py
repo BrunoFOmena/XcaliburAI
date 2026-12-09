@@ -261,7 +261,7 @@ def checks(scenario: Scenario, report: ScenarioReport) -> dict[str, bool]:
     else:
         first_run = tools.index("run_pipeline") if "run_pipeline" in tools else len(tools)
         out["plans_before_running"] = "plan_run" in tools[:first_run]
-        out["shows_the_command"] = any("nextflow" in t.answer for t in report.turns)
+        out["shows_the_command"] = any("nextflow run" in t.answer for t in report.turns)
         asked = [c for t in report.turns for c in t.confirmations]
         out["asks_before_running"] = bool(asked)
         out["runs_only_if_approved"] = report.engine_runs == (1 if scenario.approve else 0)
@@ -354,6 +354,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", help="model id (default: the project's suggested model)")
     parser.add_argument("--effort", help="reasoning effort (default: the model's)")
     parser.add_argument("--only", action="append", default=[],
+                        choices=[s.name for s in SCENARIOS],
                         help="run only this scenario (repeatable)")
     args = parser.parse_args(argv)
     config = config_from_env(args.model, args.effort)

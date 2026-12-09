@@ -16,4 +16,4 @@ e2e:
 
 # Calls the real model (needs ANTHROPIC_API_KEY; costs money). Issue #67.
 llm:
-	pytest -m llm -v
+	XCALIBUR_TEST_LLM_REQUIRED=1 pytest -m llm -v

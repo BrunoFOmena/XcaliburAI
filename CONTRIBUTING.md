@@ -102,13 +102,18 @@ approved run is simulated. It calls the Anthropic API, which costs money, so it 
 
 ```bash
 export ANTHROPIC_API_KEY=...                 # never written anywhere
-XCALIBUR_LLM_REPORT=/tmp/llm-report make llm  # = pytest -m llm -v; report.md and report.json
+XCALIBUR_LLM_REPORT=/tmp/llm-report make llm  # pytest -m llm -v; fails without the key
 python tests/llm/echolas_script.py --out /tmp/llm-report --only interpreter_pt  # one scenario
 ```
 
 The model defaults to the project's suggested one (`XCALIBUR_LLM_MODEL`, `XCALIBUR_LLM_EFFORT`
 or `--model`/`--effort` change it), and the report names the model, the effort and the version
 of each prompt. Run it again after changing a prompt in `prompts/*.md` (and bump its version).
+Only the Anthropic provider exists; an Anthropic-compatible endpoint (a gateway or proxy) is
+chosen with `ANTHROPIC_BASE_URL`, which the SDK reads. `make llm` sets
+`XCALIBUR_TEST_LLM_REQUIRED=1`, so it fails instead of skipping when the key is missing. The
+script's logic (scenarios, checks, report) is tested offline with a scripted provider in
+`tests/llm/test_echolas_script.py`, which runs in `pytest` and the CI.
 
 ### End-to-end test
 
