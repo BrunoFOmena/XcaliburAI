@@ -14,9 +14,18 @@ from typing import Any
 
 from pydantic import Field
 
-from xcalibur.agents.tools import Tool, ToolContext, ToolError, ToolInput, ToolRegistry
+from xcalibur.agents.tools import (
+    Tool,
+    ToolContext,
+    ToolError,
+    ToolInput,
+    ToolInterrupted,
+    ToolRegistry,
+)
 from xcalibur.execution.base import (
     EngineNotFoundError,
+    RunInterrupted,
+    RunResult,
     RunSpec,
     UnsupportedPlatformError,
     WorkflowEngine,
@@ -134,6 +143,12 @@ def run_pipeline(args: RunArgs, ctx: ToolContext) -> dict[str, Any]:
         )
     try:
         result = engine.run(spec)
+    except RunInterrupted as exc:
+        # The run had ended on its own before the stop request: its real outcome goes
+        # with the interruption, so the model, the audit and --json still get it (#117).
+        payload = _run_payload(exc.result)
+        payload["interrupted"] = exc.signal_name
+        raise ToolInterrupted(str(exc), payload) from exc
     except RunExistsError:
         # Another run of this run_id claimed it after the check in _spec (#59).
         raise _run_exists(args.run_id) from None
@@ -143,6 +158,10 @@ def run_pipeline(args: RunArgs, ctx: ToolContext) -> dict[str, Any]:
         raise ToolError(str(exc), kind="unsupported_platform") from None
     except ValueError as exc:
         raise ToolError(str(exc), kind="invalid_run") from None
+    return _run_payload(result)
+
+
+def _run_payload(result: RunResult) -> dict[str, Any]:
     return {
         "run_id": result.run_id,
         "status": result.status,
