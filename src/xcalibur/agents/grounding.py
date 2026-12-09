@@ -19,7 +19,14 @@ Rules (#68):
   are left out: they are mostly articles or pronouns.
 * The user's message counts as a source for any number it contains.
 * **Scientific notation** (``1e-5``, ``2.3E+4``) is read as one number, at the precision of
-  its mantissa: ``2.3E+4`` matches 23 000 +/- 500, and ``0.00001`` matches ``1e-5``.
+  its mantissa: ``2.3E+4`` matches 23 000 +/- 500, and ``0.00001`` matches ``1e-5``. So is
+  the ``× 10`` form (#118): ``7.2 × 10⁻⁷``, ``7,2 x 10^-7``, ``7.2·10^-7`` and ``7.2*10^-7``
+  (a superscript exponent, or ``^`` with ``-``, ``+`` or the minus sign ``−``).
+* A **zero** does not stand for a value of another scale (#118). ``0`` (or ``0.0``)
+  matches a source of 0, or a nonzero source that rounds to it at the precision shown and
+  is at least a hundredth of the last place shown: ``0`` matches 0.3 and 0.01 but not
+  0.004, ``0.0`` matches 0.04 but not 0.0004, and "total length 0" against a branch length
+  of 7.2e-07 is caught. Counts of zero ("0 samples", "0%") match a zero in the results.
 
 A grounded tool must return its numbers as Python ``int``/``float``. The runtime turns
 other types (numpy scalars, ``Decimal``) into strings when it serializes a result, and
@@ -31,6 +38,7 @@ of the same kind still passes.
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 from collections.abc import Iterable
@@ -43,7 +51,24 @@ from typing import Any
 _NUMBER = re.compile(r"(?<![\w.,/#-])-?\d+(?:[.,]\d+)*(?![\w])")
 # Scientific notation (1e-5, 2.3E+4, 1,5e-3) is one number, read before _NUMBER so that it
 # is not split into its mantissa and exponent.
-_EXPONENT = re.compile(r"(?<![\w.,/#-])(-?\d+)(?:[.,](\d+))?[eE]([-+]?\d+)(?![\w])")
+_EXPONENT = re.compile(r"(?<![\w.,/#-])(-?\d+)(?:[.,](\d+))?[eE]([-+]?\d+)(?![\w]|\.\d)")
+# The "× 10" form of scientific notation (7.2 × 10⁻⁷, 7,2 x 10^-7, 7.2·10^-7, 7.2*10^-7),
+# also read before _NUMBER. The exponent is required: "3 x 10" is a product, not a number.
+_SUPERSCRIPT_DIGITS = "\u2070\u00b9\u00b2\u00b3\u2074-\u2079"
+_TIMES_TEN = re.compile(
+    r"(?<![\w.,/#-])(-?\d+)(?:[.,](\d+))?\s*[×xX·*]\s*10"
+    rf"(?:\^\s*([-+\u2212]?\d+)|([\u207a\u207b]?[{_SUPERSCRIPT_DIGITS}]+))"
+    rf"(?![\w{_SUPERSCRIPT_DIGITS}]|\.\d)"
+)
+# A fractional exponent (1e-7.5, 1.5 x 10^-7.5) is not a number this module reads: the
+# whole token is reported as untraced, never cut to its integer exponent (#118).
+_FRACTIONAL_EXPONENT = re.compile(
+    r"(?<![\w.,/#-])-?\d+(?:[.,]\d+)?(?:[eE]|\s*[×xX·*]\s*10\^\s*)[-+\u2212]?\d+\.\d+(?!\w)"
+)
+_SUPERSCRIPTS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻\u2212", "0123456789+--")
+# A zero matches a nonzero source only if the source is at least this fraction of the
+# last place shown ("0" matches 0.01, not 0.004 nor 7.2e-07).
+_ZERO_FLOOR = 0.01
 # Leading list markers ("1. ", "2) ") are not data.
 _ENUMERATION = re.compile(r"^(\s*)\d+[.)](?=\s)", re.MULTILINE)
 _PERCENT_AFTER = re.compile(r"\s?(?:%|por\s?cento\b|percent\b|per\s?cent\b)", re.IGNORECASE)
@@ -90,10 +115,21 @@ def mentions(text: str) -> list[Mention]:
     cleaned = _ENUMERATION.sub(r"\1", text)
     found: list[tuple[int, Mention]] = []
     taken: list[tuple[int, int]] = []
-    for match in _EXPONENT.finditer(cleaned):
-        whole, frac, exponent = match.group(1), match.group(2) or "", int(match.group(3))
+    for match in _FRACTIONAL_EXPONENT.finditer(cleaned):
+        found.append((match.start(), Mention(match.group(0), ((math.inf, 0),), False)))
+        taken.append(match.span())
+    scientific = [(m, m.group(3)) for m in _EXPONENT.finditer(cleaned)]
+    scientific += [(m, m.group(3) or m.group(4)) for m in _TIMES_TEN.finditer(cleaned)]
+    for match, power in scientific:
+        if any(start <= match.start() < end for start, end in taken):
+            continue
+        whole, frac = match.group(1), match.group(2) or ""
+        exponent = int(power.translate(_SUPERSCRIPTS))
         sign = -1.0 if whole.startswith("-") else 1.0
-        value = sign * float(f"{whole.lstrip('-')}.{frac or 0}") * 10.0 ** exponent
+        try:
+            value = sign * float(f"{whole.lstrip('-')}.{frac or 0}") * 10.0 ** exponent
+        except OverflowError:  # "1e400": no result holds it, so it is never grounded
+            value = math.inf
         percent = bool(_PERCENT_AFTER.match(cleaned, match.end()))
         found.append((match.start(), Mention(match.group(0), ((value, len(frac) - exponent),),
                                              percent)))
@@ -152,8 +188,20 @@ def _walk(data: Any, in_percent: bool, values: list[float], percents: list[float
 
 
 def _matches(number: float, decimals: int, pool: list[float]) -> bool:
-    tolerance = 0.5 * 10 ** -decimals + 1e-9
-    return any(abs(number - v) <= tolerance for v in pool)
+    if not math.isfinite(number):
+        return False
+    half = 0.5 * 10 ** -decimals
+    if number == 0:
+        floor = _ZERO_FLOOR * 10 ** -decimals
+        return any(v == 0 or floor <= abs(v) <= half * (1 + 1e-9) for v in pool)
+    # The slack covers float error only, so it scales with the values compared: a fixed
+    # 1e-9 let any value near 1e-9 match another of that scale, and one relative to the
+    # half place broke ties of large values (9684.34635 shown as 9684.3464) (#118).
+    # Infinite values are skipped: their ulp is infinite and would match anything.
+    return any(
+        math.isfinite(v) and abs(number - v) <= half + 4 * math.ulp(max(abs(number), abs(v)))
+        for v in pool
+    )
 
 
 def _readings(token: str) -> tuple[tuple[float, int], ...]:
