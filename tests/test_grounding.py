@@ -87,9 +87,32 @@ def test_values_near_1e_9_are_not_matched_by_an_absolute_slack():
     assert ungrounded_numbers("x = 3e-10", [{"x": 1.2e-9}]) == ["3e-10"]
 
 
-def test_rounding_at_the_edge_still_matches():
-    assert ungrounded_numbers("78.2 and 78.1", [{"a": 78.15}]) == []
-    assert ungrounded_numbers("0.3", [{"a": 0.25}]) == []
+@pytest.mark.parametrize(
+    "text, value",
+    [
+        ("78.2", 78.15), ("78.1", 78.15), ("0.3", 0.25),
+        ("9684.3464", 9684.34635), ("46399.125", 46399.1245), ("1234567.9", 1234567.85),
+        ("3.141593", 3.1415925),
+    ],
+)
+def test_rounding_ties_still_match_at_any_scale(text, value):
+    """Found in the audit of #118: a slack relative to the half place broke these ties."""
+    assert ungrounded_numbers(text, [{"a": value}]) == []
+
+
+def test_a_huge_exponent_is_never_grounded_and_does_not_crash():
+    assert ungrounded_numbers("1e400 and 1 x 10^400", [{"a": 1.0}]) == ["1e400", "1 x 10^400"]
+
+
+def test_a_fractional_exponent_is_not_cut_to_its_integer_part():
+    assert "1.5 x 10^-7" not in numbers_in_text("1.5 x 10^-7.5")
+    assert "1e-7" not in numbers_in_text("1e-7.5")
+
+
+def test_a_zero_in_prose_needs_a_zero_in_the_results():
+    """Side effect of the zero rule: "between 0 and 1" against tiny values only."""
+    assert ungrounded_numbers("valores entre 0 e 1", [{"len": 7.2e-7, "n": 1}]) == ["0"]
+    assert ungrounded_numbers("valores entre 0 e 1", [{"len": 0.0, "n": 1}]) == []
 
 
 def test_the_user_message_still_grounds_a_zero():

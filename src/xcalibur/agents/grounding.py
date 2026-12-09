@@ -38,6 +38,7 @@ of the same kind still passes.
 
 from __future__ import annotations
 
+import math
 import re
 import unicodedata
 from collections.abc import Iterable
@@ -50,14 +51,14 @@ from typing import Any
 _NUMBER = re.compile(r"(?<![\w.,/#-])-?\d+(?:[.,]\d+)*(?![\w])")
 # Scientific notation (1e-5, 2.3E+4, 1,5e-3) is one number, read before _NUMBER so that it
 # is not split into its mantissa and exponent.
-_EXPONENT = re.compile(r"(?<![\w.,/#-])(-?\d+)(?:[.,](\d+))?[eE]([-+]?\d+)(?![\w])")
+_EXPONENT = re.compile(r"(?<![\w.,/#-])(-?\d+)(?:[.,](\d+))?[eE]([-+]?\d+)(?![\w]|[.,]\d)")
 # The "× 10" form of scientific notation (7.2 × 10⁻⁷, 7,2 x 10^-7, 7.2·10^-7, 7.2*10^-7),
 # also read before _NUMBER. The exponent is required: "3 x 10" is a product, not a number.
 _SUPERSCRIPT_DIGITS = "\u2070\u00b9\u00b2\u00b3\u2074-\u2079"
 _TIMES_TEN = re.compile(
     r"(?<![\w.,/#-])(-?\d+)(?:[.,](\d+))?\s*[×xX·*]\s*10"
     rf"(?:\^\s*([-+\u2212]?\d+)|([\u207a\u207b]?[{_SUPERSCRIPT_DIGITS}]+))"
-    rf"(?![\w{_SUPERSCRIPT_DIGITS}])"
+    rf"(?![\w{_SUPERSCRIPT_DIGITS}]|[.,]\d)"
 )
 _SUPERSCRIPTS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻\u2212", "0123456789+--")
 # A zero matches a nonzero source only if the source is at least this fraction of the
@@ -117,7 +118,10 @@ def mentions(text: str) -> list[Mention]:
         whole, frac = match.group(1), match.group(2) or ""
         exponent = int(power.translate(_SUPERSCRIPTS))
         sign = -1.0 if whole.startswith("-") else 1.0
-        value = sign * float(f"{whole.lstrip('-')}.{frac or 0}") * 10.0 ** exponent
+        try:
+            value = sign * float(f"{whole.lstrip('-')}.{frac or 0}") * 10.0 ** exponent
+        except OverflowError:  # "1e400": no result holds it, so it is never grounded
+            value = math.inf
         percent = bool(_PERCENT_AFTER.match(cleaned, match.end()))
         found.append((match.start(), Mention(match.group(0), ((value, len(frac) - exponent),),
                                              percent)))
@@ -176,13 +180,18 @@ def _walk(data: Any, in_percent: bool, values: list[float], percents: list[float
 
 
 def _matches(number: float, decimals: int, pool: list[float]) -> bool:
-    # Relative slack for float error only: an absolute one (1e-9) would let a value near
-    # 1e-9 match a zero or another value of that scale (#118).
-    tolerance = 0.5 * 10 ** -decimals * (1 + 1e-9)
+    if not math.isfinite(number):
+        return False
+    half = 0.5 * 10 ** -decimals
     if number == 0:
         floor = _ZERO_FLOOR * 10 ** -decimals
-        return any(v == 0 or floor <= abs(v) <= tolerance for v in pool)
-    return any(abs(number - v) <= tolerance for v in pool)
+        return any(v == 0 or floor <= abs(v) <= half * (1 + 1e-9) for v in pool)
+    # The slack covers float error only, so it scales with the values compared: a fixed
+    # 1e-9 let any value near 1e-9 match another of that scale, and one relative to the
+    # half place broke ties of large values (9684.34635 shown as 9684.3464) (#118).
+    return any(
+        abs(number - v) <= half + 4 * math.ulp(max(abs(number), abs(v))) for v in pool
+    )
 
 
 def _readings(token: str) -> tuple[tuple[float, int], ...]:
