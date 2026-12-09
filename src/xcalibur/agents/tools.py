@@ -43,6 +43,19 @@ class ToolError(Exception):
         self.details = details
 
 
+class ToolInterrupted(KeyboardInterrupt):
+    """A stop request (Ctrl+C, SIGTERM) that reached a tool after it had done its work.
+
+    ``result`` is what the tool really returned. The runtime gives it to the model and
+    the audit, as for any finished call, and then lets the interruption go on; it is a
+    ``KeyboardInterrupt``, so code that handles Ctrl+C handles this too.
+    """
+
+    def __init__(self, message: str, result: Any) -> None:
+        super().__init__(message)
+        self.result = result
+
+
 @dataclass
 class ToolContext:
     """What tools may use. Built by the caller; the runtime adds the session."""

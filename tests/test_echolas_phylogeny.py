@@ -1,6 +1,5 @@
 """Tree model of ECHOLAS (issue #52): the SNP alignment plus the genome's invariant sites."""
 
-import os
 import re
 import shutil
 import stat
@@ -24,7 +23,6 @@ FAKE_BCFTOOLS = """#!/bin/sh
 for last; do :; done
 cat "$last"
 """
-REAL_BCFTOOLS = shutil.which("bcftools") or os.environ.get("XCALIBUR_TEST_BCFTOOLS")
 NOTICE = WORKFLOW_DIR / "NOTICE.md"
 FILTERS = WORKFLOW_DIR / "modules" / "variant_filtering.nf"
 
@@ -65,7 +63,7 @@ def constant_sites(tmp_path: Path, reference: str, gvcfs: list[list[str]],
     done = subprocess.run(  # noqa: S603 - fixed arguments
         ["bash", str(SCRIPT), str(ref), str(tmp_path / "joint.vcf.gz"), "10", max_missing,
          str(summary), *map(str, gvcfs)],
-        capture_output=True, text=True, env=env,
+        capture_output=True, text=True, env=env, cwd=tmp_path,
     )
     values = {}
     if summary.exists():
@@ -121,6 +119,13 @@ def test_only_reference_blocks_with_enough_depth_are_callable(tmp_path):
     assert done.stdout == "3,0,0,0\n"  # positions 3, 4 and 7
 
 
+def test_temporary_files_stay_in_the_working_directory_and_are_removed(tmp_path):
+    """#153: the sorted events go to the task directory, not /tmp, and are cleaned up."""
+    done, _ = constant_sites(tmp_path, ">c\nACGT\n", [[block("c", 1, 4)]])
+    assert done.returncode == 0, done.stderr
+    assert not list(tmp_path.glob("constant_sites.*"))
+
+
 def test_overlapping_blocks_of_one_sample_count_once(tmp_path):
     # S1 alone would reach 2 samples at 3-4 if its blocks were counted twice.
     s1 = [block("c", 1, 4), block("c", 3, 6)]
@@ -137,7 +142,13 @@ def test_contigs_that_do_not_match_the_reference_and_bad_limits_are_errors(tmp_p
     assert "contig other is not in the reference" in done.stderr
     done, _ = constant_sites(tmp_path, ">c\nACGT\n>d\nAC\n", [[block("c", 3, 9)]])
     assert done.returncode != 0
-    assert "c:3 is past the end of the reference contig" in done.stderr
+    assert "c:3-9 goes past the end of contig c (4 bp)" in done.stderr
+    done, _ = constant_sites(tmp_path, ">c\nACGT\n", [[block("c", 2, 6)]])  # last contig
+    assert done.returncode != 0
+    assert "c:2-6 goes past the end of contig c (4 bp)" in done.stderr
+    done, _ = constant_sites(tmp_path, ">c\r\nACGT\r\n", [[block("c", 1, 4)]])
+    assert done.returncode != 0
+    assert "Windows line endings (CRLF)" in done.stderr
     done, _ = constant_sites(tmp_path, ">c\nACGT\n", [[block("c", 1, 4)]], max_missing="2")
     assert done.returncode != 0
     assert "max_missing must be between 0 and 1" in done.stderr
@@ -153,8 +164,8 @@ VCF_HEADER = (
 )
 
 
-@pytest.mark.skipif(REAL_BCFTOOLS is None, reason="needs bcftools (or XCALIBUR_TEST_BCFTOOLS)")
-def test_real_gvcfs_and_joint_vcf(tmp_path):
+@pytest.mark.bcftools
+def test_real_gvcfs_and_joint_vcf(tmp_path, bcftools):
     """The script's own bcftools queries, on GVCFs as HaplotypeCaller writes them."""
     gvcfs = []
     for name, rows in {
@@ -172,7 +183,7 @@ def test_real_gvcfs_and_joint_vcf(tmp_path):
                      + "c\t5\t.\tC\tT\t300\t.\t.\tGT:DP\t1/1:20\t0/0:20\n"
                      + "c\t7\t.\tT\tC\t20\t.\t.\tGT:DP\t0/1:20\t0/0:20\n")
     done, summary = constant_sites(tmp_path, ">c\nACGTCGTAACGT\n", gvcfs,
-                                   bcftools=REAL_BCFTOOLS)
+                                   bcftools=bcftools)
     assert done.returncode == 0, done.stderr
     # Both samples are callable at 1-8 but S1 at 5, its SNP; 7 is a low-quality SNP of the
     # joint VCF (filtered later, still not invariant). S2's block at 9-12 has MIN_DP 2.
@@ -220,6 +231,7 @@ def test_notice_lists_the_tree_model_as_a_scientific_change():
     assert "`scripts/constant_sites.sh` was written for XcaliburAI" in notice
     assert "`scripts/vcf_generate_fasta2.sh` (#123)" in scientific and "IUPAC" in scientific
     assert "`modules/variant_filtering.nf` (#124)" in scientific
+    assert "`modules/variant_filtering.nf` (#151)" in scientific and "1|1" in scientific
 
 
 # -- genotypes in the alignment (issue #123) ------------------------------------------------
@@ -295,7 +307,7 @@ def test_genotypes_that_are_not_diploid_are_n_with_a_warning(tmp_path):
 def test_diploid_genotypes_give_no_warning(tmp_path):
     err: list[str] = []
     alignment(tmp_path, ["c\t1\tA\tG\t0/1\t./.\t1|1"], ["S1", "S2", "S3"], stderr=err)
-    assert err == [""]
+    assert "without exactly 2 alleles" not in err[0]
 
 
 def test_a_reference_base_that_is_not_acgt_is_n_except_for_the_alt(tmp_path):

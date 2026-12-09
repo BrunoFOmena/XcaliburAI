@@ -16,11 +16,17 @@ Changes made for XcaliburAI with no change to the scientific logic:
   it from the name. The original rule cut the name at the first `.`, removed every `_1`,
   `_2`, `_R1` and `_R2`, and looked for the mate anywhere in the name.
 - `nextflow.config`: a `params` block with the defaults (`mode`, `raw_data`, `reference`).
+- `nextflow.config` (#150): processes run with `bash -euo pipefail` instead of Nextflow's
+  `bash -ue`, so a command that fails inside a pipe (`bwa mem | samtools sort`, the
+  `bcftools` filters, `unzip -p | awk` of the FastQC report) fails the task instead of
+  passing an empty or partial output on.
 - `modules/pca_phylogeny.nf`: helper scripts are resolved from `${projectDir}/scripts/`,
   so the pipeline runs from any launch directory.
 - `modules/trimming_qc.nf` (#99): the per-sample qualities are grouped with
   `groupKey(sample, number of files)`, so each sample is trimmed as soon as its own FastQCs
   end instead of after every FastQC of the batch. Each sample's path is unchanged.
+- `scripts/vcf_generate_fasta2.sh` (#144): genotypes without exactly two alleles, which it
+  writes as `N`, are counted in a warning on stderr; the alignment is unchanged.
 - Line endings normalized to LF (four files were CRLF); content otherwise unchanged.
 - Not imported: the web dashboard, the FastAPI backend, Docker files, and
   `scripts/vcf_generate_fasta.sh` (superseded by `vcf_generate_fasta2.sh`, not used by the pipeline).
@@ -61,6 +67,9 @@ alignment, or how the results are computed):
   and sites left with no ALT genotype are dropped; `SNP_FILTER_PHYLO` also requires at
   most 20% missing genotypes (`F_MISSING <= 0.2`). The original dropped a site for every
   sample when one had `FORMAT/DP<10`. QUAL 30 and the `1/1` rule of the tree are unchanged.
+- `modules/variant_filtering.nf` (#151): `SNP_FILTER_PHYLO` also takes a phased homozygous
+  ALT (`1|1`): `GT="1/1"` does not match it in bcftools, so a site whose only homozygous
+  ALT calls were phased (GATK phases nearby variants) left the tree.
 
 ---
 

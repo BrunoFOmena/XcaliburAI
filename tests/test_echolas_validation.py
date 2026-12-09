@@ -228,8 +228,14 @@ def test_empty_fastq_fails(tmp_path):
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
 def test_broken_link_fails(tmp_path):
     inputs = make(tmp_path, ["B.fastq.gz"])
-    (inputs["raw_data"] / "A.fastq.gz").symlink_to(tmp_path / "gone.fastq.gz")
-    assert codes(validate_inputs(inputs)) == ["unreadable"]
+    link = inputs["raw_data"] / "A.fastq.gz"
+    link.symlink_to(tmp_path / "gone.fastq.gz")
+    report = validate_inputs(inputs)
+    assert codes(report) == ["unreadable"]
+    # The message names the link's target (#139), with no permissions hint (#153).
+    message = report.errors[0].message
+    assert f"(link to {tmp_path / 'gone.fastq.gz'})" in message
+    assert "permissions" not in message
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
@@ -490,6 +496,27 @@ def test_link_loop_is_reported(tmp_path):
     report = validate_inputs(inputs)
     assert codes(report) == ["unreadable"]
     assert report.errors[0].path == loop
+    assert f"(link to {loop})" in report.errors[0].message  # #153
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root ignores modes")
+def test_relative_link_to_an_unreachable_target_names_it_as_written(tmp_path):
+    """The case of #139 as reported: a relative link (../locked/...) (#153)."""
+    inputs = make(tmp_path, ["B.fastq.gz"])
+    locked = inputs["raw_data"].parent / "locked"
+    fastq(locked / "A_R1.fastq.gz")
+    link = inputs["raw_data"] / "A_R1.fastq.gz"
+    link.symlink_to("../locked/A_R1.fastq.gz")
+    locked.chmod(0o600)
+    try:
+        report = validate_inputs(inputs)
+        assert codes(report) == ["unreadable"]
+        assert report.errors[0].path == link
+        assert "(link to ../locked/A_R1.fastq.gz)" in report.errors[0].message
+        assert "permissions of the target" in report.errors[0].message
+    finally:
+        locked.chmod(0o755)
 
 
 @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")

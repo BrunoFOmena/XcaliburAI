@@ -38,7 +38,8 @@ class ToolCallRecord:
     outcome: dict[str, Any] | None = None
     """For a successful call whose result is a mapping: its ``run_id`` and ``status``, when
     present, taken before serialization, so they survive truncation (``run_pipeline``: the
-    run can fail while the call succeeds)."""
+    run can fail while the call succeeds). Also for a call ``interrupted`` after its tool
+    had finished (a run that ended before a late Ctrl+C), from its real result (#117)."""
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)

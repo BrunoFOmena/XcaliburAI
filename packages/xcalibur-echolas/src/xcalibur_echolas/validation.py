@@ -326,6 +326,10 @@ def _entry_kind(entry: Path) -> str | None:
     """``"dir"``, ``"file"`` (a link that cannot be followed too, so that it is reported)
     or ``None``.
 
+    A link that cannot be followed counts as a file even when it points to a folder: its
+    target cannot be seen, and Nextflow too would take it by its name (#153). With a name
+    that is not a FASTQ it is only ``file_ignored``.
+
     Uses stat/lstat, which raise ``OSError`` (``PermissionError`` in a folder without
     search permission) on every Python version. ``Path.is_file()``, ``is_dir()`` and
     ``exists()`` return ``False`` instead on Python 3.14, which would drop every file of

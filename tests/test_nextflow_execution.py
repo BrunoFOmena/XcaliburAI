@@ -543,6 +543,72 @@ def test_sigterm_while_the_record_is_written_is_raised_after_the_write(tmp_path,
     assert record["status"] == "succeeded" and record["returncode"] == 0
 
 
+def interrupt_between_restorations(monkeypatch) -> list[int]:
+    """Send SIGINT to ourselves right after a handler is restored to the caller's one,
+    the window between the two restorations of ``_CancelRequest.__exit__`` (#116)."""
+    real = signal.signal
+    restored: list[int] = []
+
+    def proxy(sig, handler):
+        previous = real(sig, handler)
+        if handler is signal.default_int_handler and not restored:
+            restored.append(sig)
+            os.kill(os.getpid(), signal.SIGINT)
+        return previous
+
+    monkeypatch.setattr(nextflow.signal, "signal", proxy)
+    return restored
+
+
+@posix_only
+def test_ctrl_c_while_handlers_are_restored_leaves_none_of_the_request(monkeypatch):
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    before = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
+    with pytest.raises(KeyboardInterrupt):
+        with nextflow._CancelRequest():
+            restored = interrupt_between_restorations(monkeypatch)
+    monkeypatch.undo()
+    assert restored == [signal.SIGINT]
+    # The Ctrl+C reached the caller, but only once both handlers were back.
+    assert (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)) == before
+    assert signal.pthread_sigmask(signal.SIG_BLOCK, []) & {signal.SIGINT, signal.SIGTERM} == set()
+
+
+@posix_only
+def test_a_ctrl_c_run_between_restorations_despite_the_mask_restores_both(monkeypatch):
+    """The mask is per thread: a SIGINT the kernel gives to another thread (the log
+    follower) still runs its handler in this one, between two restorations. That is
+    simulated here by raising KeyboardInterrupt right after SIGINT is restored."""
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    before = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
+    real = signal.signal
+
+    def proxy(sig, handler):
+        previous = real(sig, handler)
+        if handler is signal.default_int_handler:
+            raise KeyboardInterrupt
+        return previous
+
+    with pytest.raises(KeyboardInterrupt):
+        with nextflow._CancelRequest():
+            monkeypatch.setattr(nextflow.signal, "signal", proxy)
+    monkeypatch.undo()
+    assert (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)) == before
+    assert signal.pthread_sigmask(signal.SIG_BLOCK, []) & {signal.SIGINT, signal.SIGTERM} == set()
+
+
+@posix_only
+def test_without_a_signal_mask_each_handler_is_still_restored(monkeypatch):
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    before = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
+    with pytest.raises(KeyboardInterrupt):
+        with nextflow._CancelRequest():
+            monkeypatch.delattr(nextflow.signal, "pthread_sigmask")
+            interrupt_between_restorations(monkeypatch)
+    monkeypatch.undo()
+    assert (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)) == before
+
+
 @posix_only
 def test_a_cancelled_run_is_returned_not_raised(tmp_path, monkeypatch):
     """A signal that did cancel the run is reported by the status, as before (#20)."""
