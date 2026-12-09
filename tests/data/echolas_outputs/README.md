@@ -19,4 +19,6 @@ from `<workdir>/workspace/runs/smoke/`.
 `strain_tree.treefile` predates the tree model of #52 (invariant sites through `-fconst`):
 its branch lengths are those of the SNP-only model (some terminal branches near zero, the
 branch between the clades about 2.2). Its leaves, splits and supports are what the readers
-are tested on; refresh it with the other files when their values need to change.
+are tested on; refresh it with the other files when their values need to change. The
+`branch_lengths` caveat follows the files of the run, not the tree's values (#119): with
+`callable_sites.tsv` the readers take the model of #125.
