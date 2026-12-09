@@ -180,6 +180,30 @@ def test_nothing_is_removed_when_no_task_uses_the_cache(tmp_path):
     assert sorted(p.name for p in cache.iterdir()) == ["env-a", "env-b"]
 
 
+def test_task_scripts_without_a_final_newline_are_not_joined(tmp_path):
+    """`cat` joined the last line of one script to the first of the next, so the first
+    environment's name got the next line glued to it and the environment was removed."""
+    cache = make_cache(tmp_path, "env-a", "env-b", "env-old")
+    root = tmp_path / "run"
+    task(root, "ab1234", f"micromamba activate {cache}/env-a")
+    task(root, "cd5678", f"micromamba activate {cache}/env-b")
+    done = script("prune-conda-cache.sh", str(cache), str(root))
+    assert done.returncode == 0, done.stderr
+    assert sorted(p.name for p in cache.iterdir()) == ["env-a", "env-b"]
+
+
+def test_an_empty_cache_is_not_an_error(tmp_path):
+    """The script leaves before expanding the empty list of entries, which `set -u` rejects
+    in bash before 4.4."""
+    cache = make_cache(tmp_path)
+    cache.mkdir()
+    root = tmp_path / "run"
+    task(root, "ab1234", f"micromamba activate {cache}/env-a\n")
+    done = script("prune-conda-cache.sh", str(cache), str(root))
+    assert done.returncode == 0, done.stderr
+    assert "is empty; nothing to prune" in done.stdout
+
+
 def test_missing_cache_is_not_an_error(tmp_path):
     done = script("prune-conda-cache.sh", str(tmp_path / "none"), str(tmp_path))
     assert done.returncode == 0 and "nothing to prune" in done.stdout
@@ -293,8 +317,6 @@ def test_failure_uploads_keep_hidden_files():
     assert all("include-hidden-files: true" in block for block in uploads)
 
 
-
-
 def test_nextflow_is_pinned_once_for_both_jobs():
     """One NXF_VER/NXF_SHA256 for the workflow, so a bump cannot leave a job behind."""
     ci = yaml.safe_load((SCRIPTS.parent / "workflows" / "ci.yml").read_text())
@@ -303,10 +325,45 @@ def test_nextflow_is_pinned_once_for_both_jobs():
         assert not {"NXF_VER", "NXF_SHA256"} & set(job.get("env", {})), job.get("name")
 
 
-def test_the_scope_step_runs_the_pipeline_when_files_cannot_be_listed():
+def scope_step(job: str) -> str:
+    ci = yaml.safe_load((SCRIPTS.parent / "workflows" / "ci.yml").read_text())
+    return next(s for s in ci["jobs"][job]["steps"] if s.get("id") == "scope")["run"]
+
+
+def run_scope(tmp_path: Path, job: str, git: str) -> dict[str, str]:
+    """Runs a job's `scope` step as the runner does (`bash -e`), on a PR to homolog, with a
+    fake git; returns what the step wrote to GITHUB_OUTPUT."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    (bin_dir / "git").write_text(f"#!/bin/sh\n{git}\n")
+    (bin_dir / "git").chmod(0o755)
+    output, env_file = tmp_path / "output", tmp_path / "env"
+    env = {
+        **os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "EVENT": "pull_request", "BASE": "homolog", "BASE_SHA": "base", "HEAD_SHA": "head",
+        "GITHUB_OUTPUT": str(output), "GITHUB_ENV": str(env_file), "RUNNER_TEMP": str(tmp_path),
+    }
+    step = tmp_path / "step.sh"
+    step.write_text(scope_step(job))
+    done = subprocess.run(  # noqa: S603 - the workflow's own step
+        ["bash", "-e", str(step)], cwd=SCRIPTS.parents[1], env=env,
+        capture_output=True, text=True,
+    )
+    assert done.returncode == 0, done.stderr
+    return dict(line.split("=", 1) for line in output.read_text().splitlines())
+
+
+@pytest.mark.parametrize("job", ["e2e", "container"])
+def test_the_scope_step_runs_the_pipeline_when_files_cannot_be_listed(tmp_path, job):
     """Without pipefail a failing git diff looked like a documentation-only change."""
-    ci = (SCRIPTS.parent / "workflows" / "ci.yml").read_text()
-    assert ci.count("if ! code=$(set -o pipefail; git diff") == 2
+    assert run_scope(tmp_path, job, "exit 128")["run"] == "true"
+
+
+@pytest.mark.parametrize("job", ["e2e", "container"])
+def test_the_scope_step_skips_a_documentation_only_change(tmp_path, job):
+    """The other side of the same step: the fake git works, so it is what decides."""
+    assert run_scope(tmp_path, job, "echo docs/GUIDE.md")["run"] == "false"
+    assert run_scope(tmp_path / "code", job, "echo src/xcalibur/cli.py")["run"] == "true"
 
 
 def test_the_e2e_job_runs_the_bcftools_tests_with_the_pinned_version():

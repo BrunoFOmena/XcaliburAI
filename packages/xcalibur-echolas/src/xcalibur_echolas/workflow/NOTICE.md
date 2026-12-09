@@ -53,8 +53,9 @@ alignment, or how the results are computed):
   process, `PHYLO_CONSTANT_SITES`, counts the A, C, G and T of the reference outside the
   alignment columns (`scripts/constant_sites.sh`, new), and `PHYLO_TREE` passes them to
   IQ-TREE as `-fconst`, so branch lengths are substitutions per genome site. The original
-  ran `GTR+G` on the VCF sites only, which saturated the branch between the clades and left
-  some terminal branches near zero. The model (`GTR+G`), UFBoot and SH-aLRT are unchanged.
+  ran `GTR+G` on the VCF sites only, which on the synthetic test data saturated the branch
+  between the clades and left some terminal branches near zero. The model (`GTR+G`), UFBoot
+  and SH-aLRT are unchanged.
   Since #125 the invariant sites are only the callable positions: reference blocks of the
   GVCFs with depth 10 or more in at least 80% of the samples, minus every record of the
   joint VCF. `main.nf` passes the joint VCF and the GVCFs to `PCA_PHYLOGENY` for this.
