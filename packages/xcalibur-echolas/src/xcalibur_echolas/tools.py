@@ -153,7 +153,7 @@ def caveats(summary: dict[str, Any]) -> list[dict[str, str]]:
             out.append({"code": "weak_splits", "message": (
                 f"{tree['unsupported_splits']} of {tree['split_count']} splits are not "
                 "supported (SH-aLRT < 80 or UFBoot < 95): do not present them as groups.")})
-        model = tree.get("length_model", "per_callable_site" if tree.get("sites") else None)
+        model = tree.get("length_model")
         if model == "per_callable_site":
             out.append({"code": "branch_lengths", "message": (
                 "Branch lengths are substitutions per site: the SNP alignment plus the "
@@ -169,14 +169,20 @@ def caveats(summary: dict[str, Any]) -> list[dict[str, str]]:
                 "outside the VCF, filtered or uncovered ones included, is taken as identical "
                 "to the reference, so divergence can be underestimated where filtering or "
                 "low coverage removed sites.")})
-        else:
+        elif model == "snp_only":
             out.append({"code": "branch_lengths", "message": (
                 "This run predates #52: the tree was built from the SNP alignment alone, "
-                "without invariant sites, so branch lengths are substitutions per variable "
-                "site. They are inflated, can saturate between clades or leave a terminal "
-                "branch near zero, and cannot be compared with genome-wide distances or "
-                "with newer runs. Interpret the topology and the support values, not the "
-                "lengths.")})
+                "without the genome's invariant sites, so branch lengths are substitutions "
+                "per alignment site (almost all of them variable). They are inflated, can "
+                "saturate between clades or leave a terminal branch near zero, and cannot "
+                "be compared with genome-wide distances or with newer runs. Without that "
+                "correction a private SNP can also land on an internal branch, so the "
+                "topology is less reliable than in newer runs: present only well-supported "
+                "splits, and do not interpret the lengths.")})
+        else:
+            out.append({"code": "branch_lengths", "message": (
+                "What the branch lengths measure in this run is unknown: do not interpret "
+                "them; present only the topology and the support values.")})
     out.append({"code": "ploidy", "message": (
         "Variants were called as diploid (HaplotypeCaller --ploidy 2); Leishmania is "
         "often aneuploid, so heterozygosity and allele balance can be biased.")})
@@ -206,8 +212,9 @@ TOOLS: tuple[Tool, ...] = (
     Tool(
         "read_tree",
         "Maximum-likelihood tree of an ECHOLAS run: leaves, splits with SH-aLRT/UFBoot "
-        "support and whether each is supported, branch lengths, and the callable and "
-        "constant sites behind the lengths.",
+        "support and whether each is supported, branch lengths, the callable and "
+        "constant sites behind the lengths, and length_model (what the lengths measure "
+        "in this run: per_callable_site, per_genome_site or snp_only).",
         RunArgs, tree_summary, grounded=True,
     ),
 )

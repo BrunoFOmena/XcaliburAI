@@ -29,6 +29,7 @@ from xcalibur_echolas.tools import (
     VCF_SETS,
     RunArgs,
     VcfArgs,
+    caveats,
     pca_summary,
     run_summary,
     tree_summary,
@@ -229,8 +230,16 @@ def test_a_run_before_52_gets_the_snp_only_caveat(tmp_path):
     assert summary["tree"]["length_model"] == "snp_only"
     message = branch_caveat(summary)
     assert "predates #52" in message and "SNP alignment alone" in message
-    assert "topology" in message and "per genome site" not in message
+    assert "topology is less reliable" in message and "per genome site" not in message
+    assert "almost all of them variable" in message
     assert [c["code"] for c in summary["caveats"]].count("branch_lengths") == 1
+
+
+def test_an_unknown_length_model_gets_a_neutral_caveat():
+    tree = {"unsupported_splits": 0, "split_count": 3, "sites": None}
+    message = next(c["message"] for c in caveats({"tree": tree})
+                   if c["code"] == "branch_lengths")
+    assert "unknown" in message and "predates" not in message
 
 
 def test_the_length_model_ignores_a_constant_sites_link_outside_the_run(tmp_path):
