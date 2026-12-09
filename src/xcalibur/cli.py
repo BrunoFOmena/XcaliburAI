@@ -27,7 +27,7 @@ from xcalibur.agents.core_tools import (
     read_results,
     run_pipeline,
 )
-from xcalibur.agents.tools import ToolContext, ToolError
+from xcalibur.agents.tools import ToolContext, ToolError, ToolInterrupted
 from xcalibur.chat import ChatApp
 from xcalibur.config import (
     ConfigLocation,
@@ -394,16 +394,32 @@ def _cmd_run(args: argparse.Namespace, dry_run: bool) -> int:
     if not args.json:
         _print_input_check(plan, err_style)
     workspace.ensure()
+    interrupted: str | None = None
     try:
         result = run_pipeline(request, replace(ctx, approved_plan=plan))
     except ToolError as exc:
         return _tool_failure(args, exc)
+    except ToolInterrupted as exc:
+        # A stop request after the run had ended on its own (#55): report the run as it
+        # really ended, say it was interrupted, and exit 130 (#117).
+        result = exc.result
+        interrupted = result["interrupted"]
     try:
         outputs = read_results(RunIdArgs(run_id=result["run_id"]), ctx)
     except ToolError:
         outputs = None
 
     code = EXIT_OK if result["status"] == "succeeded" else EXIT_FAILED
+    if interrupted is not None:
+        code = EXIT_INTERRUPTED
+        print(
+            err_style(
+                "warn",
+                f"interrupted ({interrupted}) after run {result['run_id']} had ended: "
+                f"{result['status']}; record {result['record_path']}",
+            ),
+            file=sys.stderr,
+        )
     if args.json:
         payload = {"domain": plan["domain"], **result}
         if outputs is not None:

@@ -31,7 +31,7 @@ from xcalibur.agents.base import AgentRequest, AgentResponse, AgentSpec
 from xcalibur.agents.confirmation import ConfirmationPolicy, ConfirmationRequest, DenyAll
 from xcalibur.agents.grounding import ungrounded_numbers
 from xcalibur.agents.session import Session, ToolCallRecord, ToolCallStatus, now
-from xcalibur.agents.tools import Tool, ToolContext, ToolError, ToolRegistry
+from xcalibur.agents.tools import Tool, ToolContext, ToolError, ToolInterrupted, ToolRegistry
 from xcalibur.llm.base import LLMProvider, Message, ToolCall, ToolResult
 from xcalibur.llm.errors import LLMError
 
@@ -116,6 +116,9 @@ class AgentLoop:
         """Confirmation outcome of the call being executed, if it was asked."""
         self._on_tool_start: Callable[[], None] | None = None
         """Called just before the tool function of the call being executed runs."""
+        self._late_interrupt: ToolInterrupted | None = None
+        """A stop request that reached the call just executed after its tool finished: raised
+        once the call's real result and audit entry are kept (#117)."""
 
     def tool_names(self) -> list[str]:
         return self.tools.names() if self.allowed_tools is None else list(self.allowed_tools)
@@ -245,6 +248,9 @@ class AgentLoop:
                     written.add(id(current[1]))
                     raise
                 written.add(id(current[1]))
+                if self._late_interrupt is not None:
+                    interrupt, self._late_interrupt = self._late_interrupt, None
+                    raise interrupt
         finally:
             self._on_tool_start = None
             # Interrupted before the request was recorded: nothing was asked, nothing ran.
@@ -282,6 +288,7 @@ class AgentLoop:
         started = now()
         self._tool_started = False
         self._confirmation = None
+        self._late_interrupt = None
         tool: Tool | None = None
         confirmation: Literal["approved", "declined"] | None = None
         status: ToolCallStatus
@@ -306,6 +313,18 @@ class AgentLoop:
             self._tool_started = True  # from here on the tool may have acted
             payload: Any = {"result": tool.func(args, call_context)}
             status = "ok"
+        except ToolInterrupted as exc:
+            # The tool finished, then the user asked to stop: keep its real result (the
+            # model must not run it again) and raise the interruption after the audit.
+            self._late_interrupt = exc
+            status = "interrupted"
+            payload = _error(
+                "interrupted",
+                "The user interrupted the call after the tool had finished; 'result' is what "
+                "it returned. Do not run it again unless the user asks.",
+                started=True,
+                result=exc.result,
+            )
         except _UnknownTool as exc:
             status, payload = "unknown_tool", _error("unknown_tool", str(exc), available=exc.names)
         except _InvalidArguments as exc:
@@ -342,7 +361,7 @@ class AgentLoop:
             truncated=truncated,
             result_path=None if saved is None else str(saved),
             summary=content[:500],
-            outcome=_outcome(payload) if status == "ok" else None,
+            outcome=_outcome(payload) if status == "ok" else _late_outcome(payload, status),
         )
         if status == "ok" and tool is not None and tool.grounded:
             self._grounded_results.append(json.loads(text))
@@ -523,6 +542,13 @@ def _outcome(payload: Any) -> dict[str, Any] | None:
         if isinstance(result.get(key), (str, int, float, bool))
     }
     return picked or None
+
+
+def _late_outcome(payload: Any, status: ToolCallStatus) -> dict[str, Any] | None:
+    """The outcome of a call interrupted after its tool finished: that of its real result."""
+    if status != "interrupted" or not isinstance(payload, dict):
+        return None
+    return _outcome({"result": payload.get("error", {}).get("result")})
 
 
 def _audit_quietly(session: Session, record: ToolCallRecord) -> None:

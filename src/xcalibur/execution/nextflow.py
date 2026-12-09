@@ -86,7 +86,10 @@ class NextflowEngine:
     def run(self, spec: RunSpec) -> RunResult:
         """Plan (``spec.dry_run``) or execute a run and write its provenance record.
 
-        While a run executes, SIGINT/SIGTERM cancel it (the run ends ``cancelled``). Signal
+        While Nextflow runs, SIGINT/SIGTERM cancel it (the run ends ``cancelled``). One that
+        arrives after Nextflow ended on its own does not cancel anything: the run keeps its
+        real outcome and ``RunInterrupted`` (a ``KeyboardInterrupt``) carrying the
+        ``RunResult`` is raised once the record is written (#55). Signal
         handlers can only be installed from the main thread: called from any other thread,
         a run is not cancelled by a signal and Python delivers it to the main thread as
         usual. Code that runs several workflows in parallel threads has to stop them itself.

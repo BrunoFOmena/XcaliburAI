@@ -23,7 +23,14 @@ from xcalibur.agents.core_tools import (
 from xcalibur.agents.runtime import EMPTY_ANSWER, AgentLoop, LLMAgent
 from xcalibur.agents.session import Session
 from xcalibur.agents.supervisor import LLMRouter, Supervisor
-from xcalibur.agents.tools import Tool, ToolContext, ToolError, ToolInput, ToolRegistry
+from xcalibur.agents.tools import (
+    Tool,
+    ToolContext,
+    ToolError,
+    ToolInput,
+    ToolInterrupted,
+    ToolRegistry,
+)
 from xcalibur.execution.base import RunResult, RunSpec
 from xcalibur.execution.nextflow import NextflowEngine
 from xcalibur.llm.base import Completion, ToolCall
@@ -724,6 +731,40 @@ def test_interrupted_while_running_is_reported_as_possibly_run(env, tmp_path):
     audit = [json.loads(line) for line in (tmp_path / "s" / "audit.jsonl").open()]
     assert [a["status"] for a in audit] == ["interrupted", "interrupted"]
     assert "may have run" in audit[0]["summary"]
+
+
+def test_interrupted_after_the_tool_finished_keeps_its_result_and_outcome(env, tmp_path):
+    """A tool that finished before the Ctrl+C reports its real result (#117)."""
+    *_, context = env
+
+    class Args(ToolInput):
+        pass
+
+    def finished_then_stopped(args, ctx):
+        raise ToolInterrupted("SIGINT after the run", {"run_id": "r9", "status": "failed"})
+
+    tools = build_tool_registry(context.domains)
+    tools.register(Tool("late", "Ends, then Ctrl+C.", Args, finished_then_stopped))
+    provider = FakeProvider.scripted(
+        Completion(
+            text="",
+            tool_calls=[ToolCall("c1", "late", {}), ToolCall("c2", "list_domains", {})],
+        )
+    )
+    session = Session(directory=tmp_path / "s")
+    with pytest.raises(ToolInterrupted):
+        AgentLoop(provider, tools, context).run("go", session)
+    late, is_error = result_of(session, 0)
+    assert is_error and late["error"]["type"] == "interrupted"
+    assert late["error"]["result"] == {"run_id": "r9", "status": "failed"}
+    assert "may have run" not in late["error"]["message"]
+    not_started, _ = result_of(session, 1)
+    assert not_started["error"]["started"] is False
+    audit = [json.loads(line) for line in (tmp_path / "s" / "audit.jsonl").open()]
+    assert [a["status"] for a in audit] == ["interrupted", "interrupted"]
+    assert audit[0]["outcome"] == {"run_id": "r9", "status": "failed"}
+    assert audit[1]["outcome"] is None
+    assert len(session.tool_calls) == 2
 
 
 def test_interrupted_during_confirmation_says_nothing_ran(env):

@@ -186,10 +186,53 @@ def test_run_interrupted_after_nextflow_ended_exits_130_and_keeps_the_record(
 
     monkeypatch.setattr(nextflow, "_sweep_group", sweep)
     assert run(env, "--run-id", "late") == 130
-    err = capsys.readouterr().err
-    assert "interrupted (SIGINT) after run late had ended: succeeded" in err
+    captured = capsys.readouterr()
+    assert "interrupted (SIGINT) after run late had ended: succeeded" in captured.err
+    assert "run late succeeded" in captured.out  # the run is still reported (#117)
     record = json.loads((env["ws"] / "runs" / "late" / "run-late.json").read_text())
     assert record["status"] == "succeeded"
+
+
+def interrupt_after_nextflow_ends(monkeypatch, sig=None) -> None:
+    """Send ``sig`` (SIGINT) to ourselves while the run's process group is swept, after
+    Nextflow ended on its own (#55)."""
+    import os
+    import signal
+
+    from xcalibur.execution import nextflow
+
+    real_sweep = nextflow._sweep_group
+
+    def sweep(proc):
+        os.kill(os.getpid(), sig or signal.SIGINT)
+        real_sweep(proc)
+
+    monkeypatch.setattr(nextflow, "_sweep_group", sweep)
+
+
+@pytest.mark.parametrize("sig_name", ["SIGINT", "SIGTERM"])
+def test_run_json_interrupted_after_nextflow_ended_still_prints_the_run(
+    env, capsys, monkeypatch, sig_name
+):
+    """--json keeps the result of a run that ended before the stop request (#117)."""
+    import signal
+
+    interrupt_after_nextflow_ends(monkeypatch, getattr(signal, sig_name))
+    assert run(env, "--run-id", "late", "--json") == 130
+    captured = capsys.readouterr()
+    data = json.loads(captured.out)
+    assert data["interrupted"] == sig_name
+    assert data["run_id"] == "late" and data["status"] == "succeeded" and data["returncode"] == 0
+    assert Path(data["record_path"]).is_file() and data["outputs"][0]["files"]
+    assert f"interrupted ({sig_name}) after run late had ended" in captured.err
+
+
+def test_run_json_failed_run_interrupted_late_keeps_failed(env, capsys, monkeypatch):
+    interrupt_after_nextflow_ends(monkeypatch)
+    assert run(env, "--run-id", "latefail", "-p", "mode=FAIL", "--json") == 130
+    data = json.loads(capsys.readouterr().out)
+    assert data["status"] == "failed" and data["returncode"] == 3
+    assert data["interrupted"] == "SIGINT"
 
 
 def test_run_without_nextflow_exits_1_before_printing_or_creating_anything(env, capsys):
@@ -341,6 +384,33 @@ def test_chat_plans_confirms_runs_and_interprets(env, chat, capsys):
     assert [e["tool"] for e in entries] == ["plan_run", "run_pipeline", "read_results"]
     assert entries[1]["confirmation"] == "approved"
     assert not provider.replies
+
+
+def test_chat_run_interrupted_after_nextflow_ended_keeps_its_outcome(
+    env, chat, capsys, monkeypatch
+):
+    """A late Ctrl+C: the audit and the model get the run's real status (#117)."""
+    interrupt_after_nextflow_ends(monkeypatch)
+    replies = [tool_call("run_pipeline", **run_args(env)), "The run had already succeeded."]
+    code, provider, _ = chat(replies, ["run it", "y", "what happened?"])
+    assert code == 0
+    out = capsys.readouterr().out
+    assert "interrupted; the session continues" in out
+    assert "The run had already succeeded." in out
+    audits = list((env["ws"] / "sessions").glob("*/audit.jsonl"))
+    entries = [json.loads(line) for line in audits[0].read_text().splitlines()]
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry["tool"] == "run_pipeline" and entry["status"] == "interrupted"
+    assert entry["confirmation"] == "approved"
+    assert entry["outcome"] == {"run_id": "c1", "status": "succeeded"}
+    # The next model call sees the real result, not "it may have run".
+    result = [m for m in provider.calls[-1].messages if m.tool_results][-1].tool_results[0]
+    content = json.loads(result.content)["error"]
+    assert result.is_error and content["type"] == "interrupted"
+    assert content["result"]["status"] == "succeeded" and content["result"]["run_id"] == "c1"
+    assert content["result"]["interrupted"] == "SIGINT"
+    assert "may have run partly" not in result.content
 
 
 def test_chat_confirmation_shows_the_profile(env, chat, capsys):
