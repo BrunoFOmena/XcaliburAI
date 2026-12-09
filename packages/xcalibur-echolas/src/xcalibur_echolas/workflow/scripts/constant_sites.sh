@@ -47,7 +47,16 @@ done
 [[ "$MAX_MISSING" =~ ^(0(\.[0-9]+)?|1(\.0+)?)$ ]] \
     || { echo "constant_sites: max_missing must be between 0 and 1: $MAX_MISSING" >&2; exit 1; }
 
-TMP=$(mktemp -d)
+# Windows line endings would leave a \r on every contig name, which then matches no
+# contig of the VCFs.
+if grep -q $'\r' "$REF"; then
+    echo "constant_sites: $REF has Windows line endings (CRLF); convert it to LF" >&2
+    exit 1
+fi
+
+# Temporary files go to the working directory (the task's own, under Nextflow), not to
+# /tmp: they grow with samples x GVCF blocks (about 30 MB for 8 samples on 32 Mb).
+TMP=$(mktemp -d ./constant_sites.XXXXXX)
 trap 'rm -rf "$TMP"' EXIT
 
 N=$#
@@ -64,7 +73,8 @@ awk '/^>/ { name = substr($1, 2); print name "\t" ++i }' "$REF" > "$TMP/contigs"
     for gvcf in "$@"; do
         bcftools query -f '%CHROM\t%POS\t%INFO/END\t%ALT\t[%GT]\t[%MIN_DP]\n' "$gvcf" \
         | awk -v min_dp="$MIN_DP" '
-            # Overlapping blocks of one sample count once.
+            # Overlapping blocks of one sample count once. The merge assumes the GVCF is
+            # sorted by position within each contig, as HaplotypeCaller writes it.
             function flush() { if (chrom != "") print chrom "\t" start "\t" end }
             $4 == "<NON_REF>" && $5 ~ /^0([\/|]0)*$/ && $6 ~ /^[0-9]+$/ && $6 + 0 >= min_dp {
                 e = ($3 ~ /^[0-9]+$/) ? $3 + 0 : $2 + 0
@@ -79,7 +89,7 @@ awk '/^>/ { name = substr($1, 2); print name "\t" ++i }' "$REF" > "$TMP/contigs"
 } | awk 'NR == FNR { idx[$1] = $2; next }
          !($1 in idx) { printf "constant_sites: contig %s is not in the reference\n", $1 > "/dev/stderr"; exit 1 }
          { print idx[$1] "\t" $0 }' "$TMP/contigs" - \
-  | sort -k1,1n -k3,3n > "$TMP/events"
+  | sort -T "$TMP" -k1,1n -k3,3n > "$TMP/events"
 
 # Sweep: the stretches covered by at least NEED samples, "contig start end in_vcf".
 awk -v need="$NEED" '
@@ -101,7 +111,16 @@ awk -v stretches="$TMP/callable" -v summary="$SUMMARY" -v samples="$N" -v need="
         if (have) { split(row, f, "\t"); sc = f[1]; ss = f[2] + 0; se = f[3] + 0; sv = f[4] + 0 }
     }
     BEGIN { split("A C G T", bases, " "); next_stretch() }
-    /^>/ { chrom = substr($1, 2); pos = 0; next }
+    function past_end() {
+        printf "constant_sites: %s:%d-%d goes past the end of contig %s (%d bp)\n", \
+               sc, ss, se, chrom, pos > "/dev/stderr"
+        failed = 1
+        exit 1
+    }
+    /^>/ {
+        if (have && sc == chrom && chrom != "") past_end()
+        chrom = substr($1, 2); pos = 0; next
+    }
     {
         line = toupper($0); L = pos + 1; R = pos + length(line); pos = R
         for (i = 1; i <= 4; i++) { t = line; genome += gsub(bases[i], "", t) }
@@ -118,8 +137,10 @@ awk -v stretches="$TMP/callable" -v summary="$SUMMARY" -v samples="$N" -v need="
         }
     }
     END {
+        if (failed) exit 1
+        if (have && sc == chrom) past_end()
         if (have) {
-            printf "constant_sites: %s:%d is past the end of the reference contig\n", sc, ss > "/dev/stderr"
+            printf "constant_sites: %s:%d is out of the order of the reference contigs\n", sc, ss > "/dev/stderr"
             exit 1
         }
         out = ""
