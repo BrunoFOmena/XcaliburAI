@@ -90,6 +90,31 @@ XCALIBUR_TEST_BCFTOOLS=/path/to/bcftools pytest -m bcftools
 The `e2e` CI job runs them after the pipeline with the pipeline's own `bcftools`, and sets
 `XCALIBUR_TEST_BCFTOOLS_REQUIRED=1`, which makes a missing `bcftools` fail instead of skip (#152).
 
+### Agents against a real model
+
+`tests/llm/` checks the ECHOLAS agents with a real language model (issue #67): a fixed script
+(`tests/llm/echolas_script.py`) asks the interpreter about a finished run of the synthetic
+data and the executor to run it (valid inputs, declined and approved; invalid inputs), in
+English and Portuguese, and records the tools each agent called, the confirmations it asked
+for, the grounding corrections and any number it could not trace. Nextflow never runs: an
+approved run is simulated. It calls the Anthropic API, which costs money, so it is not part of
+`pytest`/`make check` nor of the CI, and is skipped without `ANTHROPIC_API_KEY`:
+
+```bash
+export ANTHROPIC_API_KEY=...                 # never written anywhere
+XCALIBUR_LLM_REPORT=/tmp/llm-report make llm  # pytest -m llm -v; fails without the key
+python tests/llm/echolas_script.py --out /tmp/llm-report --only interpreter_pt  # one scenario
+```
+
+The model defaults to the project's suggested one (`XCALIBUR_LLM_MODEL`, `XCALIBUR_LLM_EFFORT`
+or `--model`/`--effort` change it), and the report names the model, the effort and the version
+of each prompt. Run it again after changing a prompt in `prompts/*.md` (and bump its version).
+Only the Anthropic provider exists; an Anthropic-compatible endpoint (a gateway or proxy) is
+chosen with `ANTHROPIC_BASE_URL`, which the SDK reads. `make llm` sets
+`XCALIBUR_TEST_LLM_REQUIRED=1`, so it fails instead of skipping when the key is missing. The
+script's logic (scenarios, checks, report) is tested offline with a scripted provider in
+`tests/llm/test_echolas_script.py`, which runs in `pytest` and the CI.
+
 ### End-to-end test
 
 `tests/e2e/` runs the whole ECHOLAS pipeline on a tiny synthetic dataset (6 samples, 3 contigs,
