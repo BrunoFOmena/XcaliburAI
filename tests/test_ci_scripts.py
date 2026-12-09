@@ -307,3 +307,16 @@ def test_the_scope_step_runs_the_pipeline_when_files_cannot_be_listed():
     """Without pipefail a failing git diff looked like a documentation-only change."""
     ci = (SCRIPTS.parent / "workflows" / "ci.yml").read_text()
     assert ci.count("if ! code=$(set -o pipefail; git diff") == 2
+
+
+def test_the_e2e_job_runs_the_bcftools_tests_with_the_pinned_version():
+    """#152: the tests marked bcftools skip in the test jobs; the e2e job must run them,
+    with the bcftools the pipeline pins, and fail if it is missing."""
+    ci = yaml.safe_load((SCRIPTS.parent / "workflows" / "ci.yml").read_text())
+    steps = ci["jobs"]["e2e"]["steps"]
+    names = [s.get("name") for s in steps]
+    step = steps[names.index("Run the tests that need the real bcftools")]
+    assert names.index(step["name"]) > names.index("Run the end-to-end test")
+    assert step["env"]["XCALIBUR_TEST_BCFTOOLS_REQUIRED"] == "1"
+    assert "pytest -m bcftools" in step["run"]
+    assert "bioconda::bcftools=" in step["run"] and "variant_filtering.nf" in step["run"]

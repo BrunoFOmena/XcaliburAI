@@ -1,6 +1,5 @@
 """Tree model of ECHOLAS (issue #52): the SNP alignment plus the genome's invariant sites."""
 
-import os
 import re
 import shutil
 import stat
@@ -24,7 +23,6 @@ FAKE_BCFTOOLS = """#!/bin/sh
 for last; do :; done
 cat "$last"
 """
-REAL_BCFTOOLS = shutil.which("bcftools") or os.environ.get("XCALIBUR_TEST_BCFTOOLS")
 NOTICE = WORKFLOW_DIR / "NOTICE.md"
 FILTERS = WORKFLOW_DIR / "modules" / "variant_filtering.nf"
 
@@ -153,8 +151,8 @@ VCF_HEADER = (
 )
 
 
-@pytest.mark.skipif(REAL_BCFTOOLS is None, reason="needs bcftools (or XCALIBUR_TEST_BCFTOOLS)")
-def test_real_gvcfs_and_joint_vcf(tmp_path):
+@pytest.mark.bcftools
+def test_real_gvcfs_and_joint_vcf(tmp_path, bcftools):
     """The script's own bcftools queries, on GVCFs as HaplotypeCaller writes them."""
     gvcfs = []
     for name, rows in {
@@ -172,7 +170,7 @@ def test_real_gvcfs_and_joint_vcf(tmp_path):
                      + "c\t5\t.\tC\tT\t300\t.\t.\tGT:DP\t1/1:20\t0/0:20\n"
                      + "c\t7\t.\tT\tC\t20\t.\t.\tGT:DP\t0/1:20\t0/0:20\n")
     done, summary = constant_sites(tmp_path, ">c\nACGTCGTAACGT\n", gvcfs,
-                                   bcftools=REAL_BCFTOOLS)
+                                   bcftools=bcftools)
     assert done.returncode == 0, done.stderr
     # Both samples are callable at 1-8 but S1 at 5, its SNP; 7 is a low-quality SNP of the
     # joint VCF (filtered later, still not invariant). S2's block at 9-12 has MIN_DP 2.

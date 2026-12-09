@@ -77,6 +77,19 @@ pip install -e ".[dev]" -e packages/xcalibur-echolas
 make check      # ruff + pytest
 ```
 
+### Tests with the real bcftools
+
+A few tests run pipeline commands with the real `bcftools` (marked `bcftools`: the SNP
+filters, the constant sites). Without `bcftools` on `PATH` they are skipped; point
+`XCALIBUR_TEST_BCFTOOLS` at a binary to run them, ideally the version the modules pin:
+
+```bash
+XCALIBUR_TEST_BCFTOOLS=/path/to/bcftools pytest -m bcftools
+```
+
+The `e2e` CI job runs them after the pipeline with the pipeline's own `bcftools`, and sets
+`XCALIBUR_TEST_BCFTOOLS_REQUIRED=1`, which makes a missing `bcftools` fail instead of skip (#152).
+
 ### End-to-end test
 
 `tests/e2e/` runs the whole ECHOLAS pipeline on a tiny synthetic dataset (6 samples, 3 contigs,

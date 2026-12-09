@@ -1,14 +1,13 @@
 """SNP filters of the PCA and the tree (issue #124): depth masks a genotype, not the site.
 
-The commands are read from modules/variant_filtering.nf and, when bcftools is installed,
-run on a small VCF with each case. The CI's test job has no bcftools, so there only the
-module is checked; the e2e test runs the pipeline.
+The commands are read from modules/variant_filtering.nf and, with the real bcftools (the
+``bcftools`` fixture), run on a small VCF with each case. The CI's test jobs have no
+bcftools, so there only the module is checked; the e2e job runs the ``bcftools`` tests
+with the pipeline's own bcftools (#152).
 """
 
 import gzip
-import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -17,7 +16,6 @@ import pytest
 from xcalibur_echolas import plugin
 
 MODULE = plugin().workflow_path.parent / "modules" / "variant_filtering.nf"
-BCFTOOLS = shutil.which("bcftools") or os.environ.get("XCALIBUR_TEST_BCFTOOLS")
 
 
 def _script(process: str) -> str:
@@ -58,9 +56,11 @@ CASES = [  # POS, QUAL, genotypes
 ]
 
 
-def _run(script: str, vcf: Path, out_dir: Path) -> tuple[dict[int, list[str]], Path]:
+def _run(
+    bcftools: str, script: str, vcf: Path, out_dir: Path
+) -> tuple[dict[int, list[str]], Path]:
     out_dir.mkdir()
-    bin_dir = str(Path(BCFTOOLS).parent)
+    bin_dir = str(Path(bcftools).parent)
     subprocess.run(["bash", "-euo", "pipefail", "-c", script.replace("$vcf", str(vcf))],  # noqa: S603
                    cwd=out_dir, check=True, env={"PATH": f"{bin_dir}:/usr/bin:/bin"})
     (output,) = out_dir.glob("*.vcf.gz")
@@ -72,13 +72,13 @@ def _run(script: str, vcf: Path, out_dir: Path) -> tuple[dict[int, list[str]], P
     return rows, output
 
 
-@pytest.mark.skipif(BCFTOOLS is None, reason="needs bcftools")
-def test_filters_on_each_case(tmp_path):
+@pytest.mark.bcftools
+def test_filters_on_each_case(tmp_path, bcftools):
     vcf = tmp_path / "in.vcf"
     vcf.write_text(HEADER + "".join(
         f"c\t{pos}\t.\tA\tG\t{qual}\t.\t.\tGT:DP\t" + gts.replace(" ", "\t") + "\n"
         for pos, qual, gts in CASES))
-    strict, kept = _run(_script("SNP_FILTER_STRICT"), vcf, tmp_path / "strict")
+    strict, kept = _run(bcftools, _script("SNP_FILTER_STRICT"), vcf, tmp_path / "strict")
     assert strict == {
         10: ["1/1", "1/1", "./.", "0/0", "0/0"],  # kept, S3 masked (dropped before #124)
         20: ["1/1", "0/0", "0/0", "0/0", "0/0"],
@@ -87,6 +87,6 @@ def test_filters_on_each_case(tmp_path):
         70: ["1|1", "0|0", "0/0", "0/0", "0/0"],
         80: ["0|1", "1|0", "0/0", "0/0", "0/0"],
     }
-    phylo, _ = _run(_script("SNP_FILTER_PHYLO"), kept, tmp_path / "phylo")
+    phylo, _ = _run(bcftools, _script("SNP_FILTER_PHYLO"), kept, tmp_path / "phylo")
     # 30 and 80: heterozygous only; 60: 40% missing; 70: phased 1|1 (dropped before #151)
     assert sorted(phylo) == [10, 20, 70]
