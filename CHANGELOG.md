@@ -25,6 +25,7 @@ All notable changes are documented here. Format: [Keep a Changelog](https://keep
 - Nextflow adapter executes runs for real: per-run directory `runs/<run_id>/`, log and HTML report, `run-<id>.json` provenance (engine version, container, return code), `-resume`, SIGINT/SIGTERM cancellation and a clear error when `nextflow` is missing (#5).
 - Versioning rules (`docs/VERSIONING.md`) and a test that enforces version consistency.
 - Issue template following the project standard, and the issue title-prefix convention in `CONTRIBUTING.md`.
+- The ECHOLAS tree model was validated by the maintainer of the original ECHOLAS (#122): the package README ("Phylogeny model") records the review. `-fconst` with the constant sites and the fixed `GTR+G` stay as they are; the other points of the review were done in #123, #124 and #125.
 
 ### Fixed
 - The ECHOLAS `branch_lengths` caveat describes the model of the run being read (#119). `read_tree` and `summarize_run` return `tree.length_model`: `per_callable_site` with `callable_sites.tsv` (#125), `per_genome_site` with only `constant_sites.txt` (#52), and `snp_only` with neither, a run from before #52. For those older runs the caveat no longer claims per-genome-site lengths: it says the tree saw the SNPs alone, that its lengths are per alignment site (almost all variable), inflated and not comparable with genome-wide distances or newer runs, and that its topology is less reliable, so only well-supported splits should be presented. A summary without `length_model` gets a neutral caveat instead of a guess.
