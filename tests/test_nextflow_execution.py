@@ -575,6 +575,29 @@ def test_ctrl_c_while_handlers_are_restored_leaves_none_of_the_request(monkeypat
 
 
 @posix_only
+def test_a_ctrl_c_run_between_restorations_despite_the_mask_restores_both(monkeypatch):
+    """The mask is per thread: a SIGINT the kernel gives to another thread (the log
+    follower) still runs its handler in this one, between two restorations. That is
+    simulated here by raising KeyboardInterrupt right after SIGINT is restored."""
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    before = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)
+    real = signal.signal
+
+    def proxy(sig, handler):
+        previous = real(sig, handler)
+        if handler is signal.default_int_handler:
+            raise KeyboardInterrupt
+        return previous
+
+    with pytest.raises(KeyboardInterrupt):
+        with nextflow._CancelRequest():
+            monkeypatch.setattr(nextflow.signal, "signal", proxy)
+    monkeypatch.undo()
+    assert (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)) == before
+    assert signal.pthread_sigmask(signal.SIG_BLOCK, []) & {signal.SIGINT, signal.SIGTERM} == set()
+
+
+@posix_only
 def test_without_a_signal_mask_each_handler_is_still_restored(monkeypatch):
     signal.signal(signal.SIGINT, signal.default_int_handler)
     before = signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)

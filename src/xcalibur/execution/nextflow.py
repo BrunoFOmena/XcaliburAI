@@ -402,11 +402,13 @@ class _CancelRequest:
     def __exit__(self, *exc: object) -> None:
         if not self._previous:
             return
-        # Restore every handler before any signal can run one of them (#116): a Ctrl+C
+        # Restore every handler even if a signal runs one of them midway (#116): a Ctrl+C
         # between two restorations would raise KeyboardInterrupt from the first one and
-        # leave the other signal bound to this finished request. With both signals
-        # blocked, one that arrives now stays pending and is delivered, to the handler
-        # already restored, when the mask is lifted.
+        # leave the other signal bound to this finished request. Blocking both signals
+        # keeps one sent to this thread pending until the mask is lifted, but the mask is
+        # per thread: with another thread alive (the log follower of FollowingEngine) the
+        # kernel can deliver it there, and Python still runs the handler here at the next
+        # check. So each restoration also runs in the ``finally`` of the one before.
         items = [
             (sig, previous if previous is not None else signal.SIG_DFL)
             for sig, previous in self._previous.items()
@@ -415,8 +417,7 @@ class _CancelRequest:
         if hasattr(signal, "pthread_sigmask"):
             mask = signal.pthread_sigmask(signal.SIG_BLOCK, self._SIGNALS)
             try:
-                for sig, handler in items:
-                    signal.signal(sig, handler)
+                _restore_each(items)
             finally:
                 signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         else:
@@ -425,8 +426,8 @@ class _CancelRequest:
 
 def _restore_each(items: list[tuple[int, object]]) -> None:
     """Restore the handlers one by one, each in the ``finally`` of the one before, so an
-    exception raised by a signal after one restoration still restores the rest. Used
-    where the signal mask cannot be set (no ``pthread_sigmask``)."""
+    exception raised by a signal after one restoration still restores the rest. A second
+    signal while the ``finally`` runs can still cut it short: this is best effort."""
     if not items:
         return
     (sig, handler), rest = items[0], items[1:]
