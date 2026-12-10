@@ -88,7 +88,8 @@ XCALIBUR_TEST_BCFTOOLS=/path/to/bcftools pytest -m bcftools
 ```
 
 The `e2e` CI job runs them after the pipeline with the pipeline's own `bcftools`, and sets
-`XCALIBUR_TEST_BCFTOOLS_REQUIRED=1`, which makes a missing `bcftools` fail instead of skip (#152).
+`XCALIBUR_TEST_BCFTOOLS_REQUIRED=1`, which makes a missing `bcftools` fail instead of skip (#152). The
+step requires every module to pin the same `bcftools` version and fails otherwise (#168).
 
 ### Agents against a real model
 

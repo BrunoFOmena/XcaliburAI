@@ -146,7 +146,14 @@ jobs:
         env:
           XCALIBUR_TEST_BCFTOOLS_REQUIRED: "1"
         run: |
-          want=$(sed -n 's/.*bioconda::bcftools=\([0-9.]*\).*/\1/p' packages/xcalibur-echolas/src/xcalibur_echolas/workflow/modules/variant_filtering.nf | sort -u)
+          # Every module that runs bcftools (the SNP filters, the constant sites) must pin
+          # the same version, or the tests would run with one the pipeline does not use.
+          modules=packages/xcalibur-echolas/src/xcalibur_echolas/workflow/modules
+          want=$(sed -n 's/.*bioconda::bcftools=\([0-9.]*\).*/\1/p' "$modules"/*.nf | sort -u)
+          if [ -z "$want" ] || [ "$(printf '%s\n' "$want" | wc -l)" -ne 1 ]; then
+            echo "::error::the modules must pin a single bcftools version; found: $(echo $want)"
+            exit 1
+          fi
           for b in "$NXF_CONDA_CACHEDIR"/*/bin/bcftools; do
             if [ -x "$b" ] && [ "$("$b" --version | sed -n 1p)" = "bcftools $want" ]; then
               export XCALIBUR_TEST_BCFTOOLS="$b"
@@ -154,7 +161,7 @@ jobs:
             fi
           done
           echo "bcftools $want: ${XCALIBUR_TEST_BCFTOOLS:-not found}"
-          pytest -m bcftools -v
+          pytest -m bcftools -rA
       - name: Drop conda environments the run did not use
         # A cache restored through restore-keys (the conda directives changed) still holds
         # the environments of the old directives; keep only what this run activated, so
