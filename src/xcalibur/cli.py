@@ -31,6 +31,7 @@ from xcalibur.agents.tools import ToolContext, ToolError, ToolInterrupted
 from xcalibur.chat import ChatApp
 from xcalibur.config import (
     ConfigLocation,
+    check_text_settings,
     check_workspace_settings,
     load_llm_config,
     locate_config,
@@ -49,7 +50,13 @@ from xcalibur.execution.nextflow import NextflowEngine
 from xcalibur.llm import DEFAULT_KEY_ENVS, SUGGESTED_MODELS, SUPPORTED_PROVIDERS, create_provider
 from xcalibur.llm.base import Message, ProviderConfig
 from xcalibur.llm.errors import LLMAuthError, LLMConfigError, LLMError
-from xcalibur.llm.presets import OPENAI_COMPATIBLE, PRESETS, endpoint_host
+from xcalibur.llm.presets import (
+    OPENAI_COMPATIBLE,
+    PRESETS,
+    check_base_url,
+    endpoint_host,
+    sends_key_in_clear,
+)
 from xcalibur.registry import DomainRegistry
 from xcalibur.terminal import (
     FollowingEngine,
@@ -250,6 +257,20 @@ def _cmd_init(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    if base_url:
+        try:
+            # Control characters first, with the #73 message (and nothing echoed).
+            check_text_settings({"base_url": base_url}, "--base-url")
+            check_base_url(base_url, "--base-url")
+        except LLMConfigError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if sends_key_in_clear(base_url):
+            print(
+                f"warning: {endpoint_host(base_url)} is reached over plain http: the key in "
+                f"{key_env} would travel unencrypted (use https, or a local server)",
+                file=sys.stderr,
+            )
     if args.effort and not PRESETS[provider].reasoning_effort:
         print(
             f"warning: {provider} does not take a reasoning effort; --effort will be ignored",
@@ -343,6 +364,14 @@ def _cmd_check(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     print(f"config: {location.describe()}")
+    known = PRESETS.get(config.provider)
+    url = config.base_url or (known.base_url if known else None)
+    if url and sends_key_in_clear(url):
+        print(
+            f"warning: {printable(endpoint_host(url))} is reached over plain http: the key "
+            "travels unencrypted",
+            file=sys.stderr,
+        )
     effort = f", effort {printable(config.effort)}" if config.effort else ""
     endpoint = _endpoint(config)
     endpoint = f", endpoint {printable(endpoint)}" if endpoint else ""

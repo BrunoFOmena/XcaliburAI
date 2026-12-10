@@ -134,7 +134,12 @@ def test_a_local_server_needs_no_key(no_llm_env):
 @pytest.mark.parametrize(
     "kwargs, message",
     [({"provider": "acme"}, "unknown provider"),
-     ({"provider": "openai-compatible"}, "no suggested model")],
+     ({"provider": "openai-compatible"}, "no suggested model"),
+     ({"provider": "openai-compatible", "model": "m"}, "needs --base-url"),
+     ({"provider": "openai-compatible", "model": "m", "base_url": "llm.lab/v1"},
+      "http:// or https://"),
+     # a named provider's key never goes to another endpoint unless the variable is named
+     ({"provider": "gemini", "base_url": "https://proxy.example.org/v1"}, "--api-key-env")],
 )
 def test_bad_provider_choices_stop_with_a_message(no_llm_env, kwargs, message):
     with pytest.raises(SystemExit, match=message):
@@ -151,3 +156,10 @@ def test_the_report_names_the_provider_and_endpoint(tmp_path, no_llm_env):
     data = json.loads((tmp_path / "out" / "report.json").read_text("utf-8"))
     assert (data["provider"], data["endpoint"]) == ("gemini", "generativelanguage.googleapis.com")
     assert "Provider: `gemini`" in (tmp_path / "out" / "report.md").read_text("utf-8")
+
+
+def test_a_named_provider_behind_a_proxy_uses_the_named_variable(no_llm_env):
+    config = script.config_from_env(provider="gemini", base_url="https://proxy.example.org/v1",
+                                    api_key_env="PROXY_KEY")
+    assert script.key_env(config) == "PROXY_KEY"
+    assert script.endpoint(config) == "proxy.example.org"

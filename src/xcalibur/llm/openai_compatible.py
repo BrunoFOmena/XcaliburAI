@@ -34,6 +34,10 @@ NO_KEY = "no-key"
 # and correct, instead of running with defaults or stopping the agent.
 INVALID_ARGUMENTS = "invalid_json_arguments"
 TOOL_ERROR_PREFIX = "Error: "
+# Non-standard fields of a tool call that must go back with it. Only these: a provider with
+# strict request validation may refuse other fields it sent itself (audit of #172).
+# extra_content: Gemini's thought_signature.
+ECHOED_TOOL_CALL_FIELDS = ("extra_content",)
 
 
 def _sdk():
@@ -228,7 +232,8 @@ def _tool_call(call: Any, index: int) -> ToolCall:
         arguments = {INVALID_ARGUMENTS: raw}
     # Fields beyond the standard ones (Gemini's extra_content with its thought signature)
     # must go back with the call, or the provider refuses the next request.
-    extra = dict(getattr(call, "model_extra", None) or {})
+    sent = getattr(call, "model_extra", None) or {}
+    extra = {name: sent[name] for name in ECHOED_TOOL_CALL_FIELDS if name in sent}
     # Some endpoints leave the id empty; the result must still point at its call.
     return ToolCall(
         id=call.id or f"call_{index}", name=call.function.name, input=arguments,

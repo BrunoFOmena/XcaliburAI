@@ -424,3 +424,16 @@ def test_a_call_without_extra_fields_sends_none():
     server = Server(completion("", [call("c1", "list_runs", "{}")], "tool_calls"))
     (got,) = provider(server).generate(CHAT, [TOOL]).tool_calls
     assert got.provider_data == {}
+
+
+def test_only_known_extra_fields_go_back_with_a_call():
+    """A strict provider may refuse other fields it sent itself (audit of #172)."""
+    sent = {**call("c1", "list_runs", "{}"), "index": 0, "vendor_debug": {"x": 1},
+            "extra_content": {"google": {"thought_signature": "sig"}}}
+    server = Server(completion("", [sent], "tool_calls"))
+    (got,) = provider(server).generate(CHAT, [TOOL]).tool_calls
+    assert got.provider_data == {"extra_content": {"google": {"thought_signature": "sig"}}}
+
+
+def test_the_custom_provider_uses_a_neutral_key_variable():
+    assert PRESETS[OPENAI_COMPATIBLE].key_env == "XCALIBUR_LLM_API_KEY"

@@ -118,7 +118,9 @@ The model defaults to the project's suggested one (`XCALIBUR_LLM_MODEL`, `XCALIB
 or `--model`/`--effort` change it), and the report names the provider, its endpoint's host, the model, the effort and the version
 of each prompt. Run it again after changing a prompt in `prompts/*.md` (and bump its version).
 The provider is chosen with `--provider`/`XCALIBUR_LLM_PROVIDER` (`--base-url`/
-`XCALIBUR_LLM_BASE_URL` and `--api-key-env`/`XCALIBUR_LLM_API_KEY_ENV` for a custom endpoint).
+`XCALIBUR_LLM_BASE_URL` and `--api-key-env`/`XCALIBUR_LLM_API_KEY_ENV` for a custom endpoint;
+a `--base-url` for a named provider, such as a proxy, needs `--api-key-env` too, so that
+provider's own key is never sent elsewhere).
 Passing on one provider says the infrastructure works there; how well the prompts are
 followed is model-specific, so judge the prompts on the project's suggested model. `make llm` sets
 `XCALIBUR_TEST_LLM_REQUIRED=1`, so it fails instead of skipping when the key is missing. The

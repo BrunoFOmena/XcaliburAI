@@ -15,8 +15,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
+from xcalibur.llm.errors import LLMConfigError
+
 ANTHROPIC = "anthropic"
 OPENAI_COMPATIBLE = "openai-compatible"
+CUSTOM_KEY_ENV = "XCALIBUR_LLM_API_KEY"
+_LOOPBACK = ("localhost", "127.0.0.1", "::1")
 
 
 @dataclass(frozen=True)
@@ -79,9 +83,11 @@ PRESETS: dict[str, ProviderPreset] = {
             "ollama", "Ollama (local)", OPENAI_COMPATIBLE, "OLLAMA_API_KEY", "llama3.1",
             base_url="http://localhost:11434/v1", key_required=False, reasoning_effort=True,
         ),
+        # A neutral variable: an endpoint of the user's choice must never get a vendor's key
+        # (OPENAI_API_KEY) just because nobody named another one (audit of #172).
         ProviderPreset(
             OPENAI_COMPATIBLE, "OpenAI-compatible endpoint", OPENAI_COMPATIBLE,
-            "OPENAI_API_KEY", "", reasoning_effort=True,
+            CUSTOM_KEY_ENV, "", reasoning_effort=True,
         ),
     )
 }
@@ -98,3 +104,28 @@ def endpoint_host(url: str) -> str:
     if not host:
         return "invalid URL"
     return f"{host}:{port}" if port else host
+
+
+def check_base_url(url: str, where: str = "base_url") -> str:
+    """An endpoint must be an http(s) URL with a host; anything else is refused before a
+    request (or a key) goes anywhere."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        parts.port  # noqa: B018 - raises ValueError on a port that is not a number
+    except ValueError:
+        host = None
+        parts = None
+    if parts is None or parts.scheme not in ("http", "https") or not host:
+        raise LLMConfigError(
+            f"{where} must be an http:// or https:// address with a host "
+            "(e.g. https://api.example.com/v1 or http://localhost:8000/v1)."
+        )
+    return url
+
+
+def sends_key_in_clear(url: str) -> bool:
+    """True for plain http to another machine: the key would travel unencrypted."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    return parts.scheme == "http" and host not in _LOOPBACK and not host.startswith("127.")

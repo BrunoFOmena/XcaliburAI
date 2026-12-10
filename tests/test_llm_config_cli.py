@@ -668,3 +668,57 @@ def test_endpoint_host_never_shows_credentials(url, host):
     from xcalibur.llm.presets import endpoint_host
 
     assert endpoint_host(url) == host
+
+
+# -- audit of #172: no vendor key to a custom endpoint, valid addresses ------------------
+
+
+def test_a_custom_endpoint_never_defaults_to_a_vendors_key(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("OPENAI_API_KEY", SECRET)
+    path = tmp_path / "c.yaml"
+    args = ["init", "--non-interactive", "--config", str(path), "--provider", "openai-compatible",
+            "--base-url", "https://llm.example.org/v1", "--model", "m"]
+    assert cli.main(args) == 0
+    config = load_llm_config(ConfigLocation(path, trusted=True))
+    assert config.api_key_env == "XCALIBUR_LLM_API_KEY"
+    assert "OPENAI_API_KEY" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "url", ["localhost:8000/v1", "ftp://llm.lab/v1", "https:///v1", "http://llm.lab:port/v1", "x"]
+)
+def test_init_refuses_an_address_that_is_not_http(tmp_path, capsys, url):
+    path = tmp_path / "c.yaml"
+    args = ["init", "--non-interactive", "--config", str(path), "--provider", "openai-compatible",
+            "--base-url", url, "--model", "m"]
+    assert cli.main(args) == 2
+    assert "http:// or https://" in capsys.readouterr().err and not path.exists()
+
+
+def test_a_config_file_with_a_bad_address_is_refused(tmp_path, capsys):
+    path = tmp_path / "c.yaml"
+    path.write_text("llm:\n  provider: openai-compatible\n  model: m\n  base_url: llm.lab/v1\n")
+    assert cli.main(["check-llm", "--config", str(path)]) == 2
+    assert "base_url must be an http:// or https://" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "url, warned",
+    [("http://llm.lab:8000/v1", True), ("http://192.168.0.9/v1", True),
+     ("https://llm.lab/v1", False), ("http://localhost:8000/v1", False),
+     ("http://127.0.0.1:11434/v1", False), ("http://[::1]:8000/v1", False)],
+)
+def test_plain_http_to_another_machine_is_warned(tmp_path, monkeypatch, capsys, url, warned):
+    path = tmp_path / "c.yaml"
+    args = ["init", "--non-interactive", "--config", str(path), "--provider", "openai-compatible",
+            "--base-url", url, "--model", "m", "--api-key-env", "LAB_KEY"]
+    assert cli.main(args) == 0
+    assert ("travel unencrypted" in capsys.readouterr().err) is warned
+
+    class Fake:
+        def complete(self, messages):
+            return "OK"
+
+    monkeypatch.setattr(cli, "create_provider", lambda config: Fake())
+    assert cli.main(["check-llm", "--config", str(path)]) == 0
+    assert ("travels unencrypted" in capsys.readouterr().err) is warned

@@ -52,7 +52,13 @@ from xcalibur.execution.base import RunResult, RunSpec  # noqa: E402
 from xcalibur.execution.nextflow import NextflowEngine  # noqa: E402
 from xcalibur.llm import SUGGESTED_MODELS, create_provider  # noqa: E402
 from xcalibur.llm.base import LLMProvider, ProviderConfig  # noqa: E402
-from xcalibur.llm.presets import PRESETS, endpoint_host  # noqa: E402
+from xcalibur.llm.errors import LLMConfigError  # noqa: E402
+from xcalibur.llm.presets import (  # noqa: E402
+    OPENAI_COMPATIBLE,
+    PRESETS,
+    check_base_url,
+    endpoint_host,
+)
 from xcalibur.provenance import RunRecord  # noqa: E402
 from xcalibur.registry import DomainRegistry  # noqa: E402
 from xcalibur.workspace import Workspace  # noqa: E402
@@ -366,11 +372,26 @@ def config_from_env(
     model = model or env("XCALIBUR_LLM_MODEL") or SUGGESTED_MODELS[name]
     if not model:
         raise SystemExit(f"provider {name} has no suggested model: pass --model")
+    base_url = base_url or env("XCALIBUR_LLM_BASE_URL") or None
+    api_key_env = api_key_env or env("XCALIBUR_LLM_API_KEY_ENV") or None
+    if base_url:
+        try:
+            check_base_url(base_url, "--base-url")
+        except LLMConfigError as exc:
+            raise SystemExit(str(exc)) from None
+        # Another endpoint for a named provider must not silently get that provider's key.
+        if name != OPENAI_COMPATIBLE and not api_key_env:
+            raise SystemExit(
+                f"--base-url replaces the {name} endpoint: name the key's variable with "
+                "--api-key-env, so the provider's own key is not sent elsewhere"
+            )
+    elif name == OPENAI_COMPATIBLE:
+        raise SystemExit(f"provider {OPENAI_COMPATIBLE} needs --base-url")
     return ProviderConfig(
         name,
         model,
-        api_key_env=api_key_env or env("XCALIBUR_LLM_API_KEY_ENV") or None,
-        base_url=base_url or env("XCALIBUR_LLM_BASE_URL") or None,
+        api_key_env=api_key_env,
+        base_url=base_url,
         effort=effort or env("XCALIBUR_LLM_EFFORT") or None,
     )
 

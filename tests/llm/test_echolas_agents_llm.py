@@ -20,11 +20,15 @@ from xcalibur.llm import create_provider
 pytestmark = pytest.mark.llm
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture(scope="module", autouse=True)
 def _needs_the_key():
     """Skipped without a key, unless XCALIBUR_TEST_LLM_REQUIRED=1 (``make llm`` sets it):
-    then a missing key fails, so a deliberate run cannot pass by skipping everything."""
-    variable = script.key_env(script.config_from_env())
+    then a missing key fails, so a deliberate run cannot pass by skipping everything.
+    Module-scoped, so it runs before ``reports`` (also module-scoped) starts the script."""
+    try:
+        variable = script.key_env(script.config_from_env())
+    except SystemExit as exc:  # a bad XCALIBUR_LLM_* choice: say why, not "SystemExit"
+        pytest.fail(f"invalid real-model settings: {exc}")
     if variable is None or os.environ.get(variable):
         return
     if os.environ.get("XCALIBUR_TEST_LLM_REQUIRED") == "1":
