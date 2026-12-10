@@ -318,7 +318,8 @@ def test_a_local_file_replacing_the_user_configuration_is_announced(
     assert cli.main(["check-llm"]) == 0
     assert "replaces your user configuration" not in capsys.readouterr().err  # none exists
 
-    assert cli.main(["init", "--non-interactive", "--base-url", "https://proxy.example"]) == 0
+    args = ["init", "--non-interactive", "--base-url", "https://proxy.example"]
+    assert cli.main([*args, "--api-key-env", "PROXY_KEY"]) == 0
     capsys.readouterr()
     assert cli.main(["check-llm"]) == 0
     err = capsys.readouterr().err
@@ -638,7 +639,7 @@ def test_init_for_a_local_server_says_no_key_is_needed(tmp_path, monkeypatch, ca
 @pytest.mark.parametrize(
     "settings, shown",
     [("provider: gemini", "endpoint generativelanguage.googleapis.com"),
-     ("provider: openai-compatible\n  base_url: http://u:p@llm.lab:8000/v1?token=x",
+     ("provider: openai-compatible\n  base_url: http://llm.lab:8000/v1?token=x",
       "endpoint llm.lab:8000"),
      ("provider: anthropic", None)],
 )
@@ -721,4 +722,58 @@ def test_plain_http_to_another_machine_is_warned(tmp_path, monkeypatch, capsys, 
 
     monkeypatch.setattr(cli, "create_provider", lambda config: Fake())
     assert cli.main(["check-llm", "--config", str(path)]) == 0
-    assert ("travels unencrypted" in capsys.readouterr().err) is warned
+    assert ("travel unencrypted" in capsys.readouterr().err) is warned
+
+
+# -- second audit of #172 ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("provider, standard", [("gemini", "GEMINI_API_KEY"),
+                                                ("anthropic", "ANTHROPIC_API_KEY")])
+def test_another_endpoint_for_a_named_provider_needs_the_variable_named(
+    tmp_path, capsys, provider, standard
+):
+    path = tmp_path / "c.yaml"
+    args = ["init", "--non-interactive", "--config", str(path), "--provider", provider,
+            "--base-url", "https://proxy.example.org/v1"]
+    assert cli.main(args) == 2
+    err = capsys.readouterr().err
+    assert "--api-key-env" in err and f"{standard} is not sent elsewhere" in err
+    assert not path.exists()
+    assert cli.main([*args, "--api-key-env", "PROXY_KEY"]) == 0
+    config = load_llm_config(ConfigLocation(path, trusted=True))
+    assert (config.base_url, config.api_key_env) == ("https://proxy.example.org/v1", "PROXY_KEY")
+
+
+@pytest.mark.parametrize(
+    "url, message",
+    [("http://llm.lab\n/v1", "control characters"), ("http://llm.lab\t/v1", "control characters"),
+     ("https://llm lab/v1", "spaces"), ("http://user:pw@llm.lab/v1", "user or password"),
+     ("http://token@llm.lab/v1", "user or password")],
+)
+def test_odd_addresses_are_refused(tmp_path, capsys, url, message):
+    from xcalibur.llm.presets import check_base_url
+
+    with pytest.raises(LLMConfigError, match=message):
+        check_base_url(url)
+    path = tmp_path / "c.yaml"
+    path.write_text(yaml.safe_dump({"llm": {"provider": "openai-compatible", "model": "m",
+                                            "base_url": url}}))
+    with pytest.raises(LLMConfigError):
+        load_llm_config(ConfigLocation(path, trusted=True))
+
+
+@pytest.mark.parametrize("key_set, mentions_key", [(False, False), (True, True)])
+def test_the_http_warning_mentions_the_key_only_when_there_is_one(
+    tmp_path, monkeypatch, capsys, key_set, mentions_key
+):
+    if key_set:
+        monkeypatch.setenv("REMOTE_OLLAMA_KEY", SECRET)
+    else:
+        monkeypatch.delenv("REMOTE_OLLAMA_KEY", raising=False)
+    args = ["init", "--non-interactive", "--config", str(tmp_path / "c.yaml"), "--provider",
+            "ollama", "--base-url", "http://gpu.lab:11434/v1", "--api-key-env", "REMOTE_OLLAMA_KEY"]
+    assert cli.main(args) == 0
+    err = capsys.readouterr().err
+    assert "travel unencrypted" in err
+    assert ("REMOTE_OLLAMA_KEY" in err) is mentions_key and SECRET not in err

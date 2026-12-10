@@ -138,6 +138,8 @@ def test_a_local_server_needs_no_key(no_llm_env):
      ({"provider": "openai-compatible", "model": "m"}, "needs --base-url"),
      ({"provider": "openai-compatible", "model": "m", "base_url": "llm.lab/v1"},
       "http:// or https://"),
+     ({"provider": "openai-compatible", "model": "m", "base_url": "http://llm.lab\n/v1"},
+      "control characters"),
      # a named provider's key never goes to another endpoint unless the variable is named
      ({"provider": "gemini", "base_url": "https://proxy.example.org/v1"}, "--api-key-env")],
 )

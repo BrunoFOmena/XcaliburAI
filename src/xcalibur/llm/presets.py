@@ -108,7 +108,12 @@ def endpoint_host(url: str) -> str:
 
 def check_base_url(url: str, where: str = "base_url") -> str:
     """An endpoint must be an http(s) URL with a host; anything else is refused before a
-    request (or a key) goes anywhere."""
+    request (or a key) goes anywhere. No blanks or control characters (``urlsplit`` would
+    silently drop a tab or line break) and no ``user:password@``, which would be saved in
+    the configuration file: secrets belong in the key variable."""
+    if any(char.isspace() or not char.isprintable() for char in url):
+        raise LLMConfigError(f"{where} must not contain spaces, tabs, line breaks or other "
+                             "control characters.")
     try:
         parts = urlsplit(url)
         host = parts.hostname
@@ -120,6 +125,11 @@ def check_base_url(url: str, where: str = "base_url") -> str:
         raise LLMConfigError(
             f"{where} must be an http:// or https:// address with a host "
             "(e.g. https://api.example.com/v1 or http://localhost:8000/v1)."
+        )
+    if parts.username is not None or parts.password is not None:
+        raise LLMConfigError(
+            f"{where} must not contain a user or password (user:password@): it would be saved "
+            "in the configuration file; put the secret in the API key variable instead."
         )
     return url
 

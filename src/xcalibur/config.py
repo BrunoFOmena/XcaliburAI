@@ -184,7 +184,6 @@ def load_llm_config(location: ConfigLocation | Path) -> ProviderConfig:
     return config
 
 
-
 def _one_line(text: str) -> str:
     return " ".join(text.split())
 

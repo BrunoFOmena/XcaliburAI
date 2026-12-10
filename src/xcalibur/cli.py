@@ -265,12 +265,17 @@ def _cmd_init(args: argparse.Namespace) -> int:
         except LLMConfigError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-        if sends_key_in_clear(base_url):
+        if provider != OPENAI_COMPATIBLE and not args.api_key_env:
+            # The same rule as the real-model script: a named provider's own key never goes
+            # to another endpoint unless the user names the variable (audit of #172).
             print(
-                f"warning: {endpoint_host(base_url)} is reached over plain http: the key in "
-                f"{key_env} would travel unencrypted (use https, or a local server)",
+                f"error: --base-url replaces the {provider} endpoint: name the key's variable "
+                f"with --api-key-env, so {DEFAULT_KEY_ENVS[provider]} is not sent elsewhere",
                 file=sys.stderr,
             )
+            return 2
+        if sends_key_in_clear(base_url):
+            print(f"warning: {_clear_text_warning(base_url, provider, key_env)}", file=sys.stderr)
     if args.effort and not PRESETS[provider].reasoning_effort:
         print(
             f"warning: {provider} does not take a reasoning effort; --effort will be ignored",
@@ -348,6 +353,18 @@ def _check(config: ProviderConfig) -> int:
     return 0
 
 
+def _clear_text_warning(url: str, provider: str, key_env: str) -> str:
+    """Plain http to another machine: say what travels unencrypted (the key only when there
+    is one: a local-style server such as Ollama may need none)."""
+    known = PRESETS.get(provider)
+    has_key = (known is None or known.key_required) or bool(os.environ.get(key_env))
+    what = f"requests and the key in {key_env}" if has_key and key_env else "requests"
+    return (
+        f"{endpoint_host(url)} is reached over plain http: {what} travel unencrypted "
+        "(use https, or a server on this machine)"
+    )
+
+
 def _endpoint(config: ProviderConfig) -> str | None:
     """The host requests go to (never a user, path or query, which could carry a token)."""
     known = PRESETS.get(config.provider)
@@ -367,11 +384,9 @@ def _cmd_check(args: argparse.Namespace) -> int:
     known = PRESETS.get(config.provider)
     url = config.base_url or (known.base_url if known else None)
     if url and sends_key_in_clear(url):
-        print(
-            f"warning: {printable(endpoint_host(url))} is reached over plain http: the key "
-            "travels unencrypted",
-            file=sys.stderr,
-        )
+        key_env = config.api_key_env or (known.key_env if known else "")
+        warning = _clear_text_warning(url, config.provider, key_env)
+        print(f"warning: {printable(warning)}", file=sys.stderr)
     effort = f", effort {printable(config.effort)}" if config.effort else ""
     endpoint = _endpoint(config)
     endpoint = f", endpoint {printable(endpoint)}" if endpoint else ""
