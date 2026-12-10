@@ -31,6 +31,7 @@ from xcalibur.agents.tools import ToolContext, ToolError, ToolInterrupted
 from xcalibur.chat import ChatApp
 from xcalibur.config import (
     ConfigLocation,
+    check_text_settings,
     check_workspace_settings,
     load_llm_config,
     locate_config,
@@ -49,6 +50,13 @@ from xcalibur.execution.nextflow import NextflowEngine
 from xcalibur.llm import DEFAULT_KEY_ENVS, SUGGESTED_MODELS, SUPPORTED_PROVIDERS, create_provider
 from xcalibur.llm.base import Message, ProviderConfig
 from xcalibur.llm.errors import LLMAuthError, LLMConfigError, LLMError
+from xcalibur.llm.presets import (
+    OPENAI_COMPATIBLE,
+    PRESETS,
+    check_base_url,
+    endpoint_host,
+    sends_key_in_clear,
+)
 from xcalibur.registry import DomainRegistry
 from xcalibur.terminal import (
     FollowingEngine,
@@ -201,6 +209,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
     to_workspace = args.config is None and args.workspace is not None
     provider = args.provider or "anthropic"
     model = args.model or SUGGESTED_MODELS[provider]
+    base_url = args.base_url
     key_env = args.api_key_env or DEFAULT_KEY_ENVS[provider]
     try:
         # Before anything else, so a pasted key is rejected without ever being echoed
@@ -223,7 +232,9 @@ def _cmd_init(args: argparse.Namespace) -> int:
         if provider not in SUPPORTED_PROVIDERS:
             print(f"error: unsupported provider {provider!r}", file=sys.stderr)
             return 2
-        model = _ask("Model", args.model or SUGGESTED_MODELS[provider]) or model
+        model = _ask("Model", args.model or SUGGESTED_MODELS[provider] or None) or ""
+        if provider == OPENAI_COMPATIBLE and not to_workspace:
+            base_url = _ask("Endpoint (base URL, e.g. http://localhost:8000/v1)", base_url)
         if to_workspace:
             key_env = DEFAULT_KEY_ENVS[provider]
             print(f"API key variable: {key_env} (the only one a workspace configuration may use)")
@@ -237,6 +248,39 @@ def _cmd_init(args: argparse.Namespace) -> int:
     except LLMConfigError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    if not model:
+        print(f"error: provider {provider} has no suggested model; pass --model", file=sys.stderr)
+        return 2
+    if provider == OPENAI_COMPATIBLE and not base_url and not to_workspace:
+        print(
+            f"error: provider {OPENAI_COMPATIBLE} needs the endpoint's address: pass --base-url",
+            file=sys.stderr,
+        )
+        return 2
+    if base_url:
+        try:
+            # Control characters first, with the #73 message (and nothing echoed).
+            check_text_settings({"base_url": base_url}, "--base-url")
+            check_base_url(base_url, "--base-url")
+        except LLMConfigError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+        if provider != OPENAI_COMPATIBLE and not args.api_key_env:
+            # The same rule as the real-model script: a named provider's own key never goes
+            # to another endpoint unless the user names the variable (audit of #172).
+            print(
+                f"error: --base-url replaces the {provider} endpoint: name the key's variable "
+                f"with --api-key-env, so {DEFAULT_KEY_ENVS[provider]} is not sent elsewhere",
+                file=sys.stderr,
+            )
+            return 2
+        if sends_key_in_clear(base_url):
+            print(f"warning: {_clear_text_warning(base_url, provider, key_env)}", file=sys.stderr)
+    if args.effort and not PRESETS[provider].reasoning_effort:
+        print(
+            f"warning: {provider} does not take a reasoning effort; --effort will be ignored",
+            file=sys.stderr,
+        )
 
     if args.config is not None:
         path = args.config
@@ -253,7 +297,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
         provider=provider,
         model=model,
         api_key_env=key_env,
-        base_url=args.base_url,
+        base_url=base_url,
         effort=args.effort,
     )
     if to_workspace:
@@ -270,6 +314,8 @@ def _cmd_init(args: argparse.Namespace) -> int:
     print(f"saved {path}")
     if os.environ.get(key_env):
         print(f"{key_env} is set (the key itself is not saved)")
+    elif not PRESETS[provider].key_required:
+        print(f"note: {provider} usually needs no key; if it does, export it in {key_env}")
     else:
         print(f"note: export your API key in {key_env}; it is never written to the configuration")
     if args.check:
@@ -307,6 +353,25 @@ def _check(config: ProviderConfig) -> int:
     return 0
 
 
+def _clear_text_warning(url: str, provider: str, key_env: str) -> str:
+    """Plain http to another machine: say what travels unencrypted (the key only when there
+    is one: a local-style server such as Ollama may need none)."""
+    known = PRESETS.get(provider)
+    has_key = (known is None or known.key_required) or bool(os.environ.get(key_env))
+    what = f"requests and the key in {key_env}" if has_key and key_env else "requests"
+    return (
+        f"{endpoint_host(url)} is reached over plain http: {what} travel unencrypted "
+        "(use https, or a server on this machine)"
+    )
+
+
+def _endpoint(config: ProviderConfig) -> str | None:
+    """The host requests go to (never a user, path or query, which could carry a token)."""
+    known = PRESETS.get(config.provider)
+    url = config.base_url or (known.base_url if known else None)
+    return endpoint_host(url) if url else None
+
+
 def _cmd_check(args: argparse.Namespace) -> int:
     location = locate_config(args.config, args.workspace)
     _warn_override(location)
@@ -316,9 +381,17 @@ def _cmd_check(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
     print(f"config: {location.describe()}")
+    known = PRESETS.get(config.provider)
+    url = config.base_url or (known.base_url if known else None)
+    if url and sends_key_in_clear(url):
+        key_env = config.api_key_env or (known.key_env if known else "")
+        warning = _clear_text_warning(url, config.provider, key_env)
+        print(f"warning: {printable(warning)}", file=sys.stderr)
     effort = f", effort {printable(config.effort)}" if config.effort else ""
+    endpoint = _endpoint(config)
+    endpoint = f", endpoint {printable(endpoint)}" if endpoint else ""
     print(
-        f"using {printable(config.provider)} model {printable(config.model)}{effort}, "
+        f"using {printable(config.provider)} model {printable(config.model)}{effort}{endpoint}, "
         f"max_tokens {config.max_tokens}, "
         f"max_retries {config.max_retries}, timeout {config.timeout:g}s"
     )

@@ -29,10 +29,14 @@ dependencies = [
 anthropic = [
   "anthropic>=2.11,<3",
 ]
+openai = [
+  "openai>=3.66,<4",
+]
 dev = [
   "pytest>=8",
   "ruff>=0.5",
   "anthropic>=2.11,<3",
+  "openai>=3.66,<4",
   "httpx2>=2.16",
 ]
 
@@ -53,7 +57,7 @@ addopts = "-q -m 'not e2e and not llm'"
 markers = [
     "e2e: runs a real workflow end to end (needs Nextflow and micromamba)",
     "bcftools: runs a pipeline command with the real bcftools (the bcftools fixture, #152)",
-    "llm: calls a real language model (needs ANTHROPIC_API_KEY; costs money)",
+    "llm: calls a real language model (needs the chosen provider's API key; costs money)",
 ]
 
 [tool.ruff]

@@ -89,3 +89,79 @@ def test_the_report_is_written(tmp_path):
     data = json.loads((tmp_path / "out" / "report.json").read_text("utf-8"))
     assert data["scenarios"][0]["name"] == "interpreter_en"
     assert "interpreter_en" in (tmp_path / "out" / "report.md").read_text("utf-8")
+
+
+# -- choosing the provider (#171) ------------------------------------------------------
+
+
+@pytest.fixture
+def no_llm_env(monkeypatch):
+    for name in ("PROVIDER", "MODEL", "EFFORT", "BASE_URL", "API_KEY_ENV"):
+        monkeypatch.delenv(f"XCALIBUR_LLM_{name}", raising=False)
+    return monkeypatch
+
+
+def test_the_default_is_anthropic_and_its_suggested_model(no_llm_env):
+    config = script.config_from_env()
+    assert (config.provider, config.model) == ("anthropic", "claude-opus-5-5")
+    assert script.key_env(config) == "ANTHROPIC_API_KEY"
+
+
+def test_the_provider_comes_from_the_environment(no_llm_env):
+    no_llm_env.setenv("XCALIBUR_LLM_PROVIDER", "gemini")
+    config = script.config_from_env()
+    assert (config.provider, config.model) == ("gemini", "gemini-4-hydrogen")
+    assert script.key_env(config) == "GEMINI_API_KEY"
+    assert script.endpoint(config) == "generativelanguage.googleapis.com"
+
+
+def test_arguments_win_over_the_environment(no_llm_env):
+    no_llm_env.setenv("XCALIBUR_LLM_PROVIDER", "gemini")
+    config = script.config_from_env(
+        "qwen", None, "openai-compatible", "http://llm.lab:8000/v1", "LAB_KEY"
+    )
+    assert (config.provider, config.model, config.api_key_env) == (
+        "openai-compatible", "qwen", "LAB_KEY"
+    )
+    assert script.endpoint(config) == "llm.lab:8000"
+    assert script.key_env(config) == "LAB_KEY"
+
+
+def test_a_local_server_needs_no_key(no_llm_env):
+    assert script.key_env(script.config_from_env(provider="ollama")) is None
+
+
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [({"provider": "acme"}, "unknown provider"),
+     ({"provider": "openai-compatible"}, "no suggested model"),
+     ({"provider": "openai-compatible", "model": "m"}, "needs --base-url"),
+     ({"provider": "openai-compatible", "model": "m", "base_url": "llm.lab/v1"},
+      "http:// or https://"),
+     ({"provider": "openai-compatible", "model": "m", "base_url": "http://llm.lab\n/v1"},
+      "control characters"),
+     # a named provider's key never goes to another endpoint unless the variable is named
+     ({"provider": "gemini", "base_url": "https://proxy.example.org/v1"}, "--api-key-env")],
+)
+def test_bad_provider_choices_stop_with_a_message(no_llm_env, kwargs, message):
+    with pytest.raises(SystemExit, match=message):
+        script.config_from_env(**kwargs)
+
+
+def test_the_report_names_the_provider_and_endpoint(tmp_path, no_llm_env):
+    provider = FakeProvider.scripted(
+        tool_call("echolas__summarize_run", run_id=script.RUN_ID), "Read.",
+    )
+    report = script.run_scenario(scenario("interpreter_en"), provider, tmp_path / "w")
+    config = script.config_from_env(provider="gemini")
+    script.write_report([report], config, tmp_path / "out")
+    data = json.loads((tmp_path / "out" / "report.json").read_text("utf-8"))
+    assert (data["provider"], data["endpoint"]) == ("gemini", "generativelanguage.googleapis.com")
+    assert "Provider: `gemini`" in (tmp_path / "out" / "report.md").read_text("utf-8")
+
+
+def test_a_named_provider_behind_a_proxy_uses_the_named_variable(no_llm_env):
+    config = script.config_from_env(provider="gemini", base_url="https://proxy.example.org/v1",
+                                    api_key_env="PROXY_KEY")
+    assert script.key_env(config) == "PROXY_KEY"
+    assert script.endpoint(config) == "proxy.example.org"

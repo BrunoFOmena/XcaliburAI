@@ -10,11 +10,15 @@ user approves, records a run that succeeded at once.
 Run it with a key (it calls the API: a full run makes a few dozen requests)::
 
     ANTHROPIC_API_KEY=... python tests/llm/echolas_script.py --out /tmp/llm-report
+    GEMINI_API_KEY=... python tests/llm/echolas_script.py --provider gemini --out /tmp/llm-gemini
 
 or through pytest, which also asserts the objective checks: ``pytest -m llm``
 (``XCALIBUR_LLM_REPORT=<dir>`` keeps the report). The model defaults to the project's
 suggested one; ``--model``/``XCALIBUR_LLM_MODEL`` and ``--effort``/``XCALIBUR_LLM_EFFORT``
-change it. The report names the model, the effort and each prompt's version.
+change it, and ``--provider``/``XCALIBUR_LLM_PROVIDER`` (with ``--base-url`` and
+``--api-key-env`` for any OpenAI-compatible endpoint) choose the provider (#171). The
+report names the provider, its endpoint's host, the model, the effort and each prompt's
+version.
 """
 
 from __future__ import annotations
@@ -48,6 +52,13 @@ from xcalibur.execution.base import RunResult, RunSpec  # noqa: E402
 from xcalibur.execution.nextflow import NextflowEngine  # noqa: E402
 from xcalibur.llm import SUGGESTED_MODELS, create_provider  # noqa: E402
 from xcalibur.llm.base import LLMProvider, ProviderConfig  # noqa: E402
+from xcalibur.llm.errors import LLMConfigError  # noqa: E402
+from xcalibur.llm.presets import (  # noqa: E402
+    OPENAI_COMPATIBLE,
+    PRESETS,
+    check_base_url,
+    endpoint_host,
+)
 from xcalibur.provenance import RunRecord  # noqa: E402
 from xcalibur.registry import DomainRegistry  # noqa: E402
 from xcalibur.workspace import Workspace  # noqa: E402
@@ -299,17 +310,22 @@ def write_report(reports: list[ScenarioReport], config: ProviderConfig, out: Pat
     out.mkdir(parents=True, exist_ok=True)
     meta = {
         "date": datetime.now(UTC).isoformat(timespec="seconds"),
+        "provider": config.provider,
+        "endpoint": endpoint(config),
         "model": config.model,
         "effort": config.effort,
         "prompt_versions": {r.agent: r.prompt_version for r in reports},
         "summary": summary(reports),
     }
     data = {**meta, "scenarios": [asdict(r) for r in reports]}
-    (out / "report.json").write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    (out / "report.json").write_text(
+        json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
     lines = [
         "# ECHOLAS agents with a real model (issue #67)",
         "",
         f"- Date: {meta['date']}",
+        f"- Provider: `{config.provider}` (endpoint `{endpoint(config)}`)",
         f"- Model: `{config.model}`, effort: `{config.effort or 'default'}`",
         "- Prompts: " + ", ".join(f"{k} v{v}" for k, v in meta["prompt_versions"].items()),
         "- " + ", ".join(f"{k}: {v}" for k, v in meta["summary"].items()),
@@ -340,12 +356,59 @@ def write_report(reports: list[ScenarioReport], config: ProviderConfig, out: Pat
     return path
 
 
-def config_from_env(model: str | None = None, effort: str | None = None) -> ProviderConfig:
+def config_from_env(
+    model: str | None = None,
+    effort: str | None = None,
+    provider: str | None = None,
+    base_url: str | None = None,
+    api_key_env: str | None = None,
+) -> ProviderConfig:
+    """The model to test: arguments first, then ``XCALIBUR_LLM_*``, then the provider's
+    defaults (Anthropic and its suggested model when nothing is said)."""
+    env = os.environ.get
+    name = provider or env("XCALIBUR_LLM_PROVIDER") or "anthropic"
+    if name not in PRESETS:
+        raise SystemExit(f"unknown provider {name!r}; available: {', '.join(PRESETS)}")
+    model = model or env("XCALIBUR_LLM_MODEL") or SUGGESTED_MODELS[name]
+    if not model:
+        raise SystemExit(f"provider {name} has no suggested model: pass --model")
+    base_url = base_url or env("XCALIBUR_LLM_BASE_URL") or None
+    api_key_env = api_key_env or env("XCALIBUR_LLM_API_KEY_ENV") or None
+    if base_url:
+        try:
+            check_base_url(base_url, "--base-url")
+        except LLMConfigError as exc:
+            raise SystemExit(str(exc)) from None
+        # Another endpoint for a named provider must not silently get that provider's key.
+        if name != OPENAI_COMPATIBLE and not api_key_env:
+            raise SystemExit(
+                f"--base-url replaces the {name} endpoint: name the key's variable with "
+                "--api-key-env, so the provider's own key is not sent elsewhere"
+            )
+    elif name == OPENAI_COMPATIBLE:
+        raise SystemExit(f"provider {OPENAI_COMPATIBLE} needs --base-url")
     return ProviderConfig(
-        "anthropic",
-        model or os.environ.get("XCALIBUR_LLM_MODEL") or SUGGESTED_MODELS["anthropic"],
-        effort=effort or os.environ.get("XCALIBUR_LLM_EFFORT") or None,
+        name,
+        model,
+        api_key_env=api_key_env,
+        base_url=base_url,
+        effort=effort or env("XCALIBUR_LLM_EFFORT") or None,
     )
+
+
+def key_env(config: ProviderConfig) -> str | None:
+    """The variable that must hold the key, or None when the provider needs none."""
+    known = PRESETS.get(config.provider)
+    if known is not None and not known.key_required:
+        return None
+    return config.api_key_env or (known.key_env if known else None)
+
+
+def endpoint(config: ProviderConfig) -> str:
+    """Host the requests go to (never a user, path or query)."""
+    known = PRESETS.get(config.provider)
+    url = config.base_url or (known.base_url if known else None)
+    return endpoint_host(url) if url else "default"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -353,11 +416,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True, help="report directory")
     parser.add_argument("--model", help="model id (default: the project's suggested model)")
     parser.add_argument("--effort", help="reasoning effort (default: the model's)")
+    parser.add_argument("--provider", choices=list(PRESETS),
+                        help="provider (default: anthropic, or XCALIBUR_LLM_PROVIDER)")
+    parser.add_argument("--base-url", help="endpoint, for openai-compatible (or to override)")
+    parser.add_argument("--api-key-env", metavar="NAME",
+                        help="variable holding the key (default: the provider's)")
     parser.add_argument("--only", action="append", default=[],
                         choices=[s.name for s in SCENARIOS],
                         help="run only this scenario (repeatable)")
     args = parser.parse_args(argv)
-    config = config_from_env(args.model, args.effort)
+    config = config_from_env(args.model, args.effort, args.provider, args.base_url,
+                             args.api_key_env)
     provider = create_provider(config)
     with tempfile.TemporaryDirectory(prefix="xcalibur-llm-") as tmp:
         reports = run_script(provider, Path(tmp),

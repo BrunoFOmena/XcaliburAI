@@ -41,9 +41,11 @@ Provenance record  +  Interpretation agents ──▶ report
 | `agents/session.py` | `Session`: conversation history and the audit trail of tool calls |
 | `execution/base.py` | Engine-neutral `RunSpec`, `RunResult`, `WorkflowEngine` protocol |
 | `execution/nextflow.py` | Nextflow adapter; builds commands, supports dry runs, executes runs (POSIX only) in their own process group and cancels them on SIGINT/SIGTERM at any point, always writing the record; a signal after Nextflow ended on its own keeps the outcome and raises `RunInterrupted` with the `RunResult` |
-| `llm/base.py` | Provider-agnostic `LLMProvider` (`complete`, `generate` with tool calls, `stream_text`), `Message` with tool calls/results, `ProviderConfig` (keys come from env vars) |
+| `llm/base.py` | Provider-agnostic `LLMProvider` (`complete`, `generate` with tool calls, `stream_text`), `Message` with tool calls/results (a call keeps the opaque `provider_data` its provider needs back), `ProviderConfig` (keys come from env vars) |
 | `llm/fake.py` | `FakeProvider`: scripted replies for tests and offline development |
 | `llm/anthropic_provider.py` | Anthropic provider on the official SDK (`xcalibur-ai[anthropic]`): system prompt, tools, streaming, bounded retries, clear errors, server-side refusal fallback |
+| `llm/openai_compatible.py` | Every other provider, on the OpenAI SDK (`xcalibur-ai[openai]`) and the Chat Completions format: tools, streaming, refusals, bounded retries, clear errors without the key |
+| `llm/presets.py` | The known providers in one table: adapter, endpoint, key variable, suggested model, capabilities; `openai-compatible` for any other endpoint |
 | `config.py` | `xcalibur.yaml` (user or workspace): provider, model and the NAME of the key variable; never the key |
 | `provenance.py` | `RunRecord`: versions, params, command, status, the software the tasks used (`software`); one file per attempt, claimed atomically |
 | `execution/software.py` | `collect_software`: after a run, reads `work/*/*/.command.run` for each task's process and conda environment or container; requested conda packages come from `conda-meta`, an image's tool list from the file its `org.xcalibur.tool-versions` label names; at most 120 s in all, and no Docker call for a cancelled run |
