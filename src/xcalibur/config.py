@@ -26,6 +26,7 @@ import yaml
 from xcalibur.llm import DEFAULT_KEY_ENVS
 from xcalibur.llm.base import ProviderConfig
 from xcalibur.llm.errors import LLMConfigError
+from xcalibur.llm.presets import OPENAI_COMPATIBLE
 from xcalibur.terminal import is_unsafe, printable
 
 CONFIG_FILENAME = "xcalibur.yaml"
@@ -217,11 +218,18 @@ def check_workspace_settings(config: ProviderConfig, where: str) -> None:
             "(it would send your API key to that server). Set it in your user configuration "
             "or pass the file explicitly with --config."
         )
+    if config.provider == OPENAI_COMPATIBLE:
+        raise LLMConfigError(
+            f"{where} uses provider {OPENAI_COMPATIBLE}, whose endpoint is the base_url a "
+            "workspace configuration may not set (it would send your API key to that server). "
+            "Choose a named provider, or set it in your user configuration or pass the file "
+            "explicitly with --config."
+        )
     standard = DEFAULT_KEY_ENVS.get(config.provider)
     if standard is None:
         raise LLMConfigError(
             f"{where}: unsupported provider {config.provider!r}; "
-            f"available: {', '.join(sorted(DEFAULT_KEY_ENVS))}."
+            f"available: {', '.join(sorted(set(DEFAULT_KEY_ENVS) - {OPENAI_COMPATIBLE}))}."
         )
     if config.api_key_env and config.api_key_env != standard:
         raise LLMConfigError(

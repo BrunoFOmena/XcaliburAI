@@ -40,15 +40,39 @@ xcalibur plan echolas -i raw_data=./raw_data -i reference=./reference
 
 **4. Configure your LLM provider (optional; needed by the upcoming agents):**
 ```bash
-pip install -e ".[anthropic]"
+pip install -e ".[anthropic]"         # or ".[openai]" for every other provider
 export ANTHROPIC_API_KEY=...          # the key stays in the environment, never in a file
 xcalibur init                         # asks provider, model and the NAME of the key variable
 xcalibur check-llm                    # sends a tiny test message and reports the result
 ```
 For scripts and CI: `xcalibur init --non-interactive --model claude-opus-5-5 --api-key-env ANTHROPIC_API_KEY`.
+
+Any provider with an API key works. `anthropic` has its own adapter; the others speak the OpenAI *Chat Completions* format (extra `openai`), with the endpoint and key variable already set:
+
+| `--provider` | Key variable | Suggested model |
+|---|---|---|
+| `anthropic` | `ANTHROPIC_API_KEY` | `claude-opus-5-5` |
+| `openai` | `OPENAI_API_KEY` | `gpt-6.2-sol` |
+| `gemini` | `GEMINI_API_KEY` | `gemini-4-hydrogen` |
+| `mistral` | `MISTRAL_API_KEY` | `mistral-large-4-0` |
+| `groq` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
+| `deepseek` | `DEEPSEEK_API_KEY` | `deepseek-flash` |
+| `xai` | `XAI_API_KEY` | `grok-4.7` |
+| `openrouter` | `OPENROUTER_API_KEY` | `~openai/gpt-sol-latest` |
+| `ollama` (local, no key) | `OLLAMA_API_KEY` | `llama3.1` |
+| `openai-compatible` | any (`--api-key-env`) | any (`--model`) |
+
+```bash
+export GEMINI_API_KEY=...
+xcalibur init --non-interactive --provider gemini
+# any other compatible endpoint (LM Studio, vLLM, a gateway such as LiteLLM Proxy):
+xcalibur init --non-interactive --provider openai-compatible \
+  --base-url http://localhost:8000/v1 --api-key-env MY_LLM_KEY --model my-model
+```
+Suggested models change as providers release new ones; pass `--model` with any model your key can use. `--effort` is sent only to providers that take a reasoning effort (Anthropic, OpenAI, Gemini, Ollama, custom endpoints). Providers without API keys (Bedrock or Vertex AI with cloud credentials) are reached through a compatible gateway with `openai-compatible`.
 The configuration is saved in `~/.config/xcalibur/xcalibur.yaml` (or `<workspace>/xcalibur.yaml` with `--workspace`).
 It is read from `--config PATH`, then `--workspace DIR`, then `./xcalibur.yaml` if present, then the user file.
-A workspace file cannot set `base_url` nor a key variable other than the standard one (a cloned repository could otherwise send your key elsewhere, or another secret as the key). Its cost and waiting settings are capped: `max_tokens` ≤ 64000, `max_retries` ≤ 5, `timeout` ≤ 600 s (above that, set them in your user configuration or pass `--config`); `timeout` is at most 86400 s in any configuration. A workspace file replaces the user configuration as a whole, so `check-llm` and `chat` warn when one does. `xcalibur check-llm` prints the file in use, whether it is a workspace file, and the model and limits it will use; `/status` in the chat shows the file too.
+A workspace file cannot set `base_url` (so it cannot use `openai-compatible`; the named providers have a fixed endpoint) nor a key variable other than the provider's standard one (a cloned repository could otherwise send your key elsewhere, or another secret as the key). Its cost and waiting settings are capped: `max_tokens` ≤ 64000, `max_retries` ≤ 5, `timeout` ≤ 600 s (above that, set them in your user configuration or pass `--config`); `timeout` is at most 86400 s in any configuration. A workspace file replaces the user configuration as a whole, so `check-llm` and `chat` warn when one does. `xcalibur check-llm` prints the file in use, whether it is a workspace file, and the model and limits it will use; `/status` in the chat shows the file too.
 
 **The goal** is to replace step 3 with a conversation:
 ```text

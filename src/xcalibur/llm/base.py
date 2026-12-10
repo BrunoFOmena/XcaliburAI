@@ -21,6 +21,9 @@ class ToolCall:
     id: str
     name: str
     input: dict[str, Any]
+    provider_data: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
+    """Opaque fields the provider sent with this call and needs back with it in the next
+    request (Gemini's ``thought_signature``, #171). Never shown, never interpreted."""
 
 
 @dataclass(frozen=True)

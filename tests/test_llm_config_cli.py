@@ -351,11 +351,13 @@ def test_workspace_limits_are_inclusive(tmp_path):
 
 def test_workspace_with_an_unknown_provider_never_says_none(tmp_path, capsys):
     (tmp_path / "xcalibur.yaml").write_text(
-        "llm:\n  provider: openai\n  model: m\n  api_key_env: OPENAI_API_KEY\n"
+        "llm:\n  provider: acme\n  model: m\n  api_key_env: ACME_API_KEY\n"
     )
     assert cli.main(["check-llm", "--workspace", str(tmp_path)]) == 2
     err = capsys.readouterr().err
-    assert "unsupported provider 'openai'; available: anthropic" in err and "None" not in err
+    assert "unsupported provider 'acme'; available: anthropic, deepseek, gemini" in err
+    assert "openai-compatible" not in err  # not allowed in a workspace file
+    assert "None" not in err
 
 
 def test_init_interactive_in_a_workspace_never_asks_for_another_key_variable(
@@ -522,3 +524,147 @@ def test_check_llm_escapes_a_configuration_built_in_code(monkeypatch, capsys):
     assert cli._check(ProviderConfig("anthropic", "a\x1b[2Jb")) == 0
     out = capsys.readouterr().out
     assert out == "ok: anthropic model a\\x1b[2Jb answered (2 characters)\n"
+
+
+# -- any provider (#171) ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "provider, key_env, model",
+    [("gemini", "GEMINI_API_KEY", "gemini-4-hydrogen"), ("openai", "OPENAI_API_KEY", "gpt-6.2-sol"),
+     ("ollama", "OLLAMA_API_KEY", "llama3.1")],
+)
+def test_init_with_a_preset_saves_its_key_variable_and_model(tmp_path, provider, key_env, model):
+    assert init(tmp_path, "--provider", provider) == 0
+    config = load_llm_config(tmp_path / "xcalibur.yaml")
+    assert (config.provider, config.api_key_env, config.model) == (provider, key_env, model)
+    assert config.base_url is None  # the preset's endpoint is fixed, not copied
+
+
+def test_a_preset_is_accepted_in_a_workspace_file(tmp_path):
+    (tmp_path / "xcalibur.yaml").write_text(
+        "llm:\n  provider: gemini\n  model: m\n  api_key_env: GEMINI_API_KEY\n"
+    )
+    assert load_llm_config(tmp_path / "xcalibur.yaml").provider == "gemini"
+
+
+def test_a_workspace_file_may_not_use_another_providers_key(tmp_path, capsys):
+    (tmp_path / "xcalibur.yaml").write_text(
+        "llm:\n  provider: gemini\n  model: m\n  api_key_env: OPENAI_API_KEY\n"
+    )
+    assert cli.main(["check-llm", "--workspace", str(tmp_path)]) == 2
+    assert "may only use GEMINI_API_KEY" in capsys.readouterr().err
+
+
+def test_custom_endpoint_saved_in_the_user_configuration(tmp_path, capsys):
+    path = tmp_path / "c.yaml"
+    args = ["init", "--non-interactive", "--config", str(path), "--provider", "openai-compatible",
+            "--base-url", "http://llm.lab:8000/v1", "--api-key-env", "LAB_KEY", "--model", "qwen"]
+    assert cli.main(args) == 0
+    config = load_llm_config(ConfigLocation(path, trusted=True))
+    assert (config.provider, config.base_url, config.api_key_env, config.model) == (
+        "openai-compatible", "http://llm.lab:8000/v1", "LAB_KEY", "qwen"
+    )
+
+
+@pytest.mark.parametrize(
+    "extra, message",
+    [(["--model", "qwen"], "pass --base-url"),
+     (["--base-url", "http://llm.lab/v1"], "no suggested model; pass --model")],
+)
+def test_custom_endpoint_needs_its_address_and_a_model(tmp_path, capsys, extra, message):
+    path = tmp_path / "c.yaml"
+    args = ["init", "--non-interactive", "--config", str(path), "--provider", "openai-compatible"]
+    assert cli.main([*args, *extra]) == 2
+    assert message in capsys.readouterr().err and not path.exists()
+
+
+def test_custom_endpoint_is_refused_in_a_workspace(tmp_path, capsys):
+    (tmp_path / "xcalibur.yaml").write_text(
+        "llm:\n  provider: openai-compatible\n  model: m\n  api_key_env: OPENAI_API_KEY\n"
+    )
+    assert cli.main(["check-llm", "--workspace", str(tmp_path)]) == 2
+    err = capsys.readouterr().err
+    assert "openai-compatible" in err and "Choose a named provider" in err
+
+
+def test_init_refuses_a_custom_endpoint_in_a_workspace(tmp_path, capsys):
+    args = ["--provider", "openai-compatible", "--model", "m"]
+    assert init(tmp_path, *args) == 2
+    assert "Choose a named provider" in capsys.readouterr().err
+    assert not (tmp_path / "xcalibur.yaml").exists()
+
+
+def test_init_interactive_asks_the_endpoint_of_a_custom_provider(tmp_path, monkeypatch):
+    prompts = []
+    answers = iter(["openai-compatible", "qwen", "http://llm.lab:8000/v1", "LAB_KEY"])
+
+    def fake_input(prompt):
+        prompts.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    path = tmp_path / "c.yaml"
+    assert cli.main(["init", "--config", str(path)]) == 0
+    assert any("Endpoint" in p for p in prompts)
+    config = load_llm_config(ConfigLocation(path, trusted=True))
+    assert (config.provider, config.model, config.base_url, config.api_key_env) == (
+        "openai-compatible", "qwen", "http://llm.lab:8000/v1", "LAB_KEY"
+    )
+
+
+def test_init_interactive_switching_to_a_preset_offers_its_defaults(tmp_path, monkeypatch):
+    answers = iter(["gemini", "", ""])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+    path = tmp_path / "c.yaml"
+    assert cli.main(["init", "--config", str(path)]) == 0
+    config = load_llm_config(ConfigLocation(path, trusted=True))
+    assert (config.provider, config.model, config.api_key_env) == (
+        "gemini", "gemini-4-hydrogen", "GEMINI_API_KEY"
+    )
+
+
+def test_init_warns_when_the_provider_takes_no_effort(tmp_path, capsys):
+    assert init(tmp_path, "--provider", "mistral", "--effort", "high") == 0
+    assert "mistral does not take a reasoning effort" in capsys.readouterr().err
+
+
+def test_init_for_a_local_server_says_no_key_is_needed(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("OLLAMA_API_KEY", raising=False)
+    assert init(tmp_path, "--provider", "ollama") == 0
+    assert "usually needs no key" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "settings, shown",
+    [("provider: gemini", "endpoint generativelanguage.googleapis.com"),
+     ("provider: openai-compatible\n  base_url: http://u:p@llm.lab:8000/v1?token=x",
+      "endpoint llm.lab:8000"),
+     ("provider: anthropic", None)],
+)
+def test_check_llm_shows_the_endpoint_host(tmp_path, monkeypatch, capsys, settings, shown):
+    path = tmp_path / "c.yaml"
+    path.write_text(f"llm:\n  {settings}\n  model: m\n")
+
+    class Fake:
+        def complete(self, messages):
+            return "OK"
+
+    monkeypatch.setattr(cli, "create_provider", lambda config: Fake())
+    assert cli.main(["check-llm", "--config", str(path)]) == 0
+    out = capsys.readouterr().out
+    if shown:
+        assert shown in out and "token=" not in out and "/v1" not in out and "u:p" not in out
+    else:
+        assert "endpoint" not in out
+
+
+@pytest.mark.parametrize(
+    "url, host",
+    [("http://u:p@llm.lab:8000/v1?token=x", "llm.lab:8000"), ("https://api.x.ai/v1", "api.x.ai"),
+     ("not a url", "invalid URL"), ("http://[::1", "invalid URL")],
+)
+def test_endpoint_host_never_shows_credentials(url, host):
+    from xcalibur.llm.presets import endpoint_host
+
+    assert endpoint_host(url) == host

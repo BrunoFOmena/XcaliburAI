@@ -97,20 +97,30 @@ The `e2e` CI job runs them after the pipeline with the pipeline's own `bcftools`
 data and the executor to run it (valid inputs, declined and approved; invalid inputs), in
 English and Portuguese, and records the tools each agent called, the confirmations it asked
 for, the grounding corrections and any number it could not trace. Nextflow never runs: an
-approved run is simulated. It calls the Anthropic API, which costs money, so it is not part of
-`pytest`/`make check` nor of the CI, and is skipped without `ANTHROPIC_API_KEY`:
+approved run is simulated. It calls the provider's API, which costs money, so it is not part of
+`pytest`/`make check` nor of the CI, and is skipped without the provider's key
+(`ANTHROPIC_API_KEY` by default):
 
 ```bash
 export ANTHROPIC_API_KEY=...                 # never written anywhere
 XCALIBUR_LLM_REPORT=/tmp/llm-report make llm  # pytest -m llm -v; fails without the key
 python tests/llm/echolas_script.py --out /tmp/llm-report --only interpreter_pt  # one scenario
+
+# another provider (#171): any name of `xcalibur init --provider`
+GEMINI_API_KEY=... python tests/llm/echolas_script.py --provider gemini --out /tmp/llm-gemini
+XCALIBUR_LLM_PROVIDER=gemini GEMINI_API_KEY=... make llm
+# any OpenAI-compatible endpoint
+python tests/llm/echolas_script.py --provider openai-compatible \
+  --base-url http://localhost:8000/v1 --api-key-env MY_LLM_KEY --model my-model --out /tmp/llm-lab
 ```
 
 The model defaults to the project's suggested one (`XCALIBUR_LLM_MODEL`, `XCALIBUR_LLM_EFFORT`
-or `--model`/`--effort` change it), and the report names the model, the effort and the version
+or `--model`/`--effort` change it), and the report names the provider, its endpoint's host, the model, the effort and the version
 of each prompt. Run it again after changing a prompt in `prompts/*.md` (and bump its version).
-Only the Anthropic provider exists; an Anthropic-compatible endpoint (a gateway or proxy) is
-chosen with `ANTHROPIC_BASE_URL`, which the SDK reads. `make llm` sets
+The provider is chosen with `--provider`/`XCALIBUR_LLM_PROVIDER` (`--base-url`/
+`XCALIBUR_LLM_BASE_URL` and `--api-key-env`/`XCALIBUR_LLM_API_KEY_ENV` for a custom endpoint).
+Passing on one provider says the infrastructure works there; how well the prompts are
+followed is model-specific, so judge the prompts on the project's suggested model. `make llm` sets
 `XCALIBUR_TEST_LLM_REQUIRED=1`, so it fails instead of skipping when the key is missing. The
 script's logic (scenarios, checks, report) is tested offline with a scripted provider in
 `tests/llm/test_echolas_script.py`, which runs in `pytest` and the CI.
