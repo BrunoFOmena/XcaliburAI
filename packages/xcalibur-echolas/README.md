@@ -10,6 +10,8 @@ Limitation: variant calling assumes a diploid organism (`HaplotypeCaller --ploid
 
 AUTO picks a path per sample from the mean quality FastQC reports (the mean of its per-base rows). FastQC runs on each file, so a paired-end sample has two values, R1's and R2's: the **lower** one decides (#48), because the trimming applies to both mates and the worse one, usually R2, is what needs it. A pair with R1 at Q36 and R2 at Q27 takes `pe_intermediate`, in every run. A single-end sample uses the value of its only file.
 
+A FastQC report that cannot be read (a corrupt or truncated zip) stops the run at `FASTQC_PARSE` (#150): the pipeline does not retry it, so fix or remove the file and resume. Before #150 the failure was lost in the `unzip -p | awk` pipe, and the sample got a mean of 0 and the aggressive path. A readable report with no per-base quality rows still gives 0.
+
 | Path | Chosen when | Tool and parameters |
 |---|---|---|
 | `pe_conservative` | paired, mean >= Q30 | Trimmomatic `ILLUMINACLIP:TruSeq3-PE.fa:2:30:10:2:True TRAILING:15 SLIDINGWINDOW:4:15 MINLEN:50` |
