@@ -379,8 +379,13 @@ def config_from_env(
             check_base_url(base_url, "--base-url")
         except LLMConfigError as exc:
             raise SystemExit(str(exc)) from None
-        # Another endpoint for a named provider must not silently get that provider's key.
-        if name != OPENAI_COMPATIBLE and api_key_env in (None, PRESETS[name].key_env):
+        # Another endpoint for a named provider must not silently get that provider's key
+        # (a provider without a key, such as Ollama, may run on any machine).
+        if (
+            name != OPENAI_COMPATIBLE
+            and PRESETS[name].key_required
+            and api_key_env in (None, PRESETS[name].key_env)
+        ):
             raise SystemExit(
                 f"--base-url replaces the {name} endpoint: put the key for it in another "
                 f"variable (--api-key-env), so {PRESETS[name].key_env} is not sent elsewhere"

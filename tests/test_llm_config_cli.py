@@ -794,7 +794,7 @@ def test_init_interactive_accepts_the_variable_typed_at_the_prompt(tmp_path, mon
 def test_init_interactive_refuses_the_providers_own_variable_for_another_endpoint(
     tmp_path, monkeypatch, capsys
 ):
-    answers = iter(["anthropic", "", ""])  # keeps the default ANTHROPIC_API_KEY
+    answers = iter(["anthropic", "", "ANTHROPIC_API_KEY"])  # types the provider's own variable
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
     path = tmp_path / "c.yaml"
     assert cli.main(["init", "--config", str(path), "--base-url", "https://proxy.example/v1"]) == 2
@@ -827,3 +827,49 @@ def test_an_existing_anthropic_configuration_with_base_url_still_loads(tmp_path,
     monkeypatch.setattr(cli, "create_provider", lambda config: Fake())
     assert cli.main(["check-llm", "--config", str(path)]) == 0
     assert "endpoint proxy.example" in capsys.readouterr().out
+
+
+# -- fourth audit of #172 ----------------------------------------------------------------
+
+
+def test_init_interactive_offers_the_neutral_variable_for_another_endpoint(
+    tmp_path, monkeypatch
+):
+    prompts = []
+    answers = iter(["anthropic", "", ""])  # Enter at the key variable keeps the offered one
+
+    def fake_input(prompt):
+        prompts.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    path = tmp_path / "c.yaml"
+    assert cli.main(["init", "--config", str(path), "--base-url", "https://proxy.example/v1"]) == 0
+    assert "[XCALIBUR_LLM_API_KEY]" in prompts[-1]
+    config = load_llm_config(ConfigLocation(path, trusted=True))
+    assert config.api_key_env == "XCALIBUR_LLM_API_KEY"
+
+
+def test_init_interactive_offers_the_providers_own_variable_without_base_url(
+    tmp_path, monkeypatch
+):
+    prompts = []
+    answers = iter(["gemini", "", ""])
+
+    def fake_input(prompt):
+        prompts.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    assert cli.main(["init", "--config", str(tmp_path / "c.yaml")]) == 0
+    assert "[GEMINI_API_KEY]" in prompts[-1]
+
+
+def test_init_accepts_a_remote_ollama_without_a_key_variable(tmp_path, capsys):
+    path = tmp_path / "c.yaml"
+    args = ["init", "--non-interactive", "--config", str(path), "--provider", "ollama",
+            "--base-url", "https://gpu.lab:11434/v1"]
+    assert cli.main(args) == 0
+    assert "not sent elsewhere" not in capsys.readouterr().err
+    config = load_llm_config(ConfigLocation(path, trusted=True))
+    assert (config.provider, config.base_url) == ("ollama", "https://gpu.lab:11434/v1")

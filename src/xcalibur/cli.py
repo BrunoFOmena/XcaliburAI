@@ -202,6 +202,21 @@ def _ask(label: str, default: str | None) -> str | None:
     return answer or default
 
 
+def _needs_another_key_env(provider: str) -> bool:
+    """Whether another base_url for this provider needs a key variable other than its own:
+    true for the named providers that need a key (their own key belongs to their endpoint);
+    a server without a key, such as Ollama, may run on any machine (audit of #172)."""
+    return provider != OPENAI_COMPATIBLE and PRESETS[provider].key_required
+
+
+def _suggested_key_env(provider: str, base_url: str | None) -> str:
+    """The key variable offered at the prompt: the provider's own, or the neutral one when
+    --base-url points it elsewhere, since its own would be refused."""
+    if base_url and _needs_another_key_env(provider):
+        return DEFAULT_KEY_ENVS[OPENAI_COMPATIBLE]
+    return DEFAULT_KEY_ENVS[provider]
+
+
 def _cmd_init(args: argparse.Namespace) -> int:
     interactive = not args.non_interactive
     # A workspace file follows the workspace rules (no base_url, only the standard key
@@ -241,7 +256,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
         else:
             key_env = _ask(
                 "Name of the environment variable with the API key",
-                args.api_key_env or DEFAULT_KEY_ENVS[provider],
+                args.api_key_env or _suggested_key_env(provider, base_url),
             ) or key_env
     try:
         validate_env_name(key_env)
@@ -265,7 +280,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
         except LLMConfigError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-        if provider != OPENAI_COMPATIBLE and key_env == DEFAULT_KEY_ENVS[provider]:
+        if _needs_another_key_env(provider) and key_env == DEFAULT_KEY_ENVS[provider]:
             # The same rule as the real-model script: a named provider's own key never goes
             # to another endpoint; the user names another variable for it, with
             # --api-key-env or at the prompt (audits of #172).

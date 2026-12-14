@@ -131,6 +131,12 @@ def test_a_local_server_needs_no_key(no_llm_env):
     assert script.key_env(script.config_from_env(provider="ollama")) is None
 
 
+def test_an_ollama_on_another_machine_needs_no_key_variable(no_llm_env):
+    config = script.config_from_env(provider="ollama", base_url="https://gpu.lab:11434/v1")
+    assert script.endpoint(config) == "gpu.lab:11434"
+    assert script.key_env(config) is None
+
+
 @pytest.mark.parametrize(
     "kwargs, message",
     [({"provider": "acme"}, "unknown provider"),
