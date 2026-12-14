@@ -198,6 +198,10 @@ def test_callable_sites_of_the_synthetic_run():
      "reference_acgt_positions", "callable_positions", "callable_positions_in_joint_vcf"))
      + "constant_sites\t\u00b2\nmax_missing\t0.2\nconstant_sites_acgt\t1,2,3,4\n",
      "not a whole number"),
+    ("".join(f"{k}\t1\n" for k in ("samples", "min_dp", "min_samples_per_site",
+     "reference_acgt_positions", "callable_positions", "callable_positions_in_joint_vcf",
+     "constant_sites")) + "max_missing\t0.2\nconstant_sites_acgt\t1,2,3,\u00b2\n",
+     "four counts"),
 ])
 def test_bad_callable_sites_are_errors(tmp_path, text, error):
     (tmp_path / "c.tsv").write_text(text)

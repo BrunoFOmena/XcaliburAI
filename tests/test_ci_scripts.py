@@ -375,5 +375,57 @@ def test_the_e2e_job_runs_the_bcftools_tests_with_the_pinned_version():
     step = steps[names.index("Run the tests that need the real bcftools")]
     assert names.index(step["name"]) > names.index("Run the end-to-end test")
     assert step["env"]["XCALIBUR_TEST_BCFTOOLS_REQUIRED"] == "1"
+    assert step["if"] == "steps.scope.outputs.run == 'true'"
+    # Before the pruning of the conda cache, which may drop the bcftools environment.
+    assert names.index(step["name"]) < names.index("Drop conda environments the run did not use")
     assert "pytest -m bcftools" in step["run"]
-    assert "bioconda::bcftools=" in step["run"] and "variant_filtering.nf" in step["run"]
+
+
+def run_bcftools_step(tmp_path, pins: dict[str, str], version: str = "1.19"):
+    """Runs the e2e job's bcftools step on fake modules, a fake conda cache and a fake
+    pytest that prints the bcftools it was given."""
+    ci = yaml.safe_load((SCRIPTS.parent / "workflows" / "ci.yml").read_text())
+    steps = ci["jobs"]["e2e"]["steps"]
+    step = next(s for s in steps if s.get("name") == "Run the tests that need the real bcftools")
+    modules = tmp_path / "packages/xcalibur-echolas/src/xcalibur_echolas/workflow/modules"
+    modules.mkdir(parents=True)
+    for name, pin in pins.items():
+        (modules / name).write_text(f'process P {{\n    conda "bioconda::bcftools={pin}"\n}}\n')
+    env_bin = tmp_path / "conda" / "env-1" / "bin"
+    env_bin.mkdir(parents=True)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for path, body in ((env_bin / "bcftools", f"echo 'bcftools {version}'"),
+                       (bin_dir / "pytest", 'echo "pytest $* with $XCALIBUR_TEST_BCFTOOLS"')):
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+           "NXF_CONDA_CACHEDIR": str(tmp_path / "conda"), **step["env"]}
+    env.pop("XCALIBUR_TEST_BCFTOOLS", None)
+    (tmp_path / "step.sh").write_text(step["run"])
+    return subprocess.run(  # noqa: S603 - the workflow's own step
+        ["bash", "-e", str(tmp_path / "step.sh")], cwd=tmp_path, env=env,
+        capture_output=True, text=True,
+    ), env_bin / "bcftools"
+
+
+def test_the_bcftools_step_finds_the_pinned_bcftools(tmp_path):
+    done, bcftools = run_bcftools_step(tmp_path, {"a.nf": "1.19", "b.nf": "1.19"})
+    assert done.returncode == 0, done.stderr
+    assert f"bcftools 1.19: {bcftools}" in done.stdout
+    assert f"pytest -m bcftools -rA with {bcftools}" in done.stdout
+
+
+def test_the_bcftools_step_passes_no_other_version_on(tmp_path):
+    done, _ = run_bcftools_step(tmp_path, {"a.nf": "1.19"}, version="1.22")
+    assert "bcftools 1.19: not found" in done.stdout
+    assert "pytest -m bcftools -rA with \n" in done.stdout  # the fixture then fails
+
+
+@pytest.mark.parametrize("pins", [{"a.nf": "1.19", "b.nf": "1.22"}, {"a.nf": "latest"}])
+def test_the_bcftools_step_needs_a_single_pinned_version(tmp_path, pins):
+    """#168: a module with another pin would leave the tests on a version it does not use."""
+    done, _ = run_bcftools_step(tmp_path, pins)
+    assert done.returncode != 0
+    assert "must pin a single bcftools version" in done.stdout
+    assert "pytest" not in done.stdout

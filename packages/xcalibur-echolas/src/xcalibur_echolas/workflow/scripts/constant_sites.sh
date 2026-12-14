@@ -47,10 +47,10 @@ done
 [[ "$MAX_MISSING" =~ ^(0(\.[0-9]+)?|1(\.0+)?)$ ]] \
     || { echo "constant_sites: max_missing must be between 0 and 1: $MAX_MISSING" >&2; exit 1; }
 
-# Windows line endings would leave a \r on every contig name, which then matches no
-# contig of the VCFs.
+# Windows line endings (CRLF) would leave a \r on every contig name, which then matches no
+# contig of the VCFs; a lone \r would also be counted as a base position.
 if grep -q $'\r' "$REF"; then
-    echo "constant_sites: $REF has Windows line endings (CRLF); convert it to LF" >&2
+    echo "constant_sites: $REF has carriage returns (CR), as in Windows line endings (CRLF); convert it to LF" >&2
     exit 1
 fi
 
@@ -64,8 +64,16 @@ N=$#
 # least one.
 NEED=$(awk -v n="$N" -v m="$MAX_MISSING" 'BEGIN { k = n; while (k > 1 && (n - (k - 1)) / n <= m + 1e-9) k--; print k }')
 
-# Contig order of the reference: the sort key of every interval.
-awk '/^>/ { name = substr($1, 2); print name "\t" ++i }' "$REF" > "$TMP/contigs"
+# Contig order of the reference: the sort key of every interval. A repeated name would
+# give the same contig two places in that order.
+awk -v ref="$REF" '/^>/ {
+        name = substr($1, 2)
+        if (seen[name]++) {
+            printf "constant_sites: contig %s appears more than once in %s\n", name, ref > "/dev/stderr"
+            exit 1
+        }
+        print name "\t" ++i
+    }' "$REF" > "$TMP/contigs"
 
 # Interval events "contig_index position kind delta", kind c (callable in one sample) or
 # v (a joint VCF record), each interval as +1 at its start and -1 after its end.
@@ -139,7 +147,7 @@ awk -v stretches="$TMP/callable" -v summary="$SUMMARY" -v samples="$N" -v need="
     END {
         if (failed) exit 1
         if (have && sc == chrom) past_end()
-        if (have) {
+        if (have) {  # cannot happen with unique contig names; kept as a safeguard
             printf "constant_sites: %s:%d is out of the order of the reference contigs\n", sc, ss > "/dev/stderr"
             exit 1
         }

@@ -299,5 +299,5 @@ def test_key_is_read_from_the_configured_variable(monkeypatch):
 
 
 def test_unsupported_provider():
-    with pytest.raises(LLMConfigError, match="Unsupported provider"):
-        create_provider(ProviderConfig(provider="openai", model="m"))
+    with pytest.raises(LLMConfigError, match="Unsupported provider 'acme'; available: anthropic"):
+        create_provider(ProviderConfig(provider="acme", model="m"))
