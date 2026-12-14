@@ -380,10 +380,10 @@ def config_from_env(
         except LLMConfigError as exc:
             raise SystemExit(str(exc)) from None
         # Another endpoint for a named provider must not silently get that provider's key.
-        if name != OPENAI_COMPATIBLE and not api_key_env:
+        if name != OPENAI_COMPATIBLE and api_key_env in (None, PRESETS[name].key_env):
             raise SystemExit(
-                f"--base-url replaces the {name} endpoint: name the key's variable with "
-                "--api-key-env, so the provider's own key is not sent elsewhere"
+                f"--base-url replaces the {name} endpoint: put the key for it in another "
+                f"variable (--api-key-env), so {PRESETS[name].key_env} is not sent elsewhere"
             )
     elif name == OPENAI_COMPATIBLE:
         raise SystemExit(f"provider {OPENAI_COMPATIBLE} needs --base-url")

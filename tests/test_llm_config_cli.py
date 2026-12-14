@@ -777,3 +777,53 @@ def test_the_http_warning_mentions_the_key_only_when_there_is_one(
     err = capsys.readouterr().err
     assert "travel unencrypted" in err
     assert ("REMOTE_OLLAMA_KEY" in err) is mentions_key and SECRET not in err
+
+
+# -- third audit of #172 ----------------------------------------------------------------
+
+
+def test_init_interactive_accepts_the_variable_typed_at_the_prompt(tmp_path, monkeypatch):
+    answers = iter(["anthropic", "", "MY_PROXY_KEY"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+    path = tmp_path / "c.yaml"
+    assert cli.main(["init", "--config", str(path), "--base-url", "https://proxy.example/v1"]) == 0
+    config = load_llm_config(ConfigLocation(path, trusted=True))
+    assert (config.api_key_env, config.base_url) == ("MY_PROXY_KEY", "https://proxy.example/v1")
+
+
+def test_init_interactive_refuses_the_providers_own_variable_for_another_endpoint(
+    tmp_path, monkeypatch, capsys
+):
+    answers = iter(["anthropic", "", ""])  # keeps the default ANTHROPIC_API_KEY
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+    path = tmp_path / "c.yaml"
+    assert cli.main(["init", "--config", str(path), "--base-url", "https://proxy.example/v1"]) == 2
+    assert "ANTHROPIC_API_KEY is not sent elsewhere" in capsys.readouterr().err
+    assert not path.exists()
+
+
+def test_naming_the_providers_own_variable_explicitly_is_refused_too(tmp_path, capsys):
+    args = ["init", "--non-interactive", "--config", str(tmp_path / "c.yaml"), "--provider",
+            "gemini", "--base-url", "https://proxy.example/v1", "--api-key-env", "GEMINI_API_KEY"]
+    assert cli.main(args) == 2
+    assert "GEMINI_API_KEY is not sent elsewhere" in capsys.readouterr().err
+
+
+def test_an_existing_anthropic_configuration_with_base_url_still_loads(tmp_path, monkeypatch,
+                                                                         capsys):
+    """The --api-key-env rule is for new configurations (init); files written before it,
+    such as an Anthropic-compatible proxy with ANTHROPIC_API_KEY, keep working (#7)."""
+    path = tmp_path / "c.yaml"
+    path.write_text("llm:\n  provider: anthropic\n  model: claude-opus-5-5\n"
+                    "  api_key_env: ANTHROPIC_API_KEY\n  base_url: https://proxy.example/v1\n")
+    config = load_llm_config(ConfigLocation(path, trusted=True))
+    assert (config.base_url, config.api_key_env) == ("https://proxy.example/v1",
+                                                     "ANTHROPIC_API_KEY")
+
+    class Fake:
+        def complete(self, messages):
+            return "OK"
+
+    monkeypatch.setattr(cli, "create_provider", lambda config: Fake())
+    assert cli.main(["check-llm", "--config", str(path)]) == 0
+    assert "endpoint proxy.example" in capsys.readouterr().out

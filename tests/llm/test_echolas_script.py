@@ -141,7 +141,9 @@ def test_a_local_server_needs_no_key(no_llm_env):
      ({"provider": "openai-compatible", "model": "m", "base_url": "http://llm.lab\n/v1"},
       "control characters"),
      # a named provider's key never goes to another endpoint unless the variable is named
-     ({"provider": "gemini", "base_url": "https://proxy.example.org/v1"}, "--api-key-env")],
+     ({"provider": "gemini", "base_url": "https://proxy.example.org/v1"}, "--api-key-env"),
+     ({"provider": "gemini", "base_url": "https://proxy.example.org/v1",
+       "api_key_env": "GEMINI_API_KEY"}, "GEMINI_API_KEY is not sent elsewhere")],
 )
 def test_bad_provider_choices_stop_with_a_message(no_llm_env, kwargs, message):
     with pytest.raises(SystemExit, match=message):

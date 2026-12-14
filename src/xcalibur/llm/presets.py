@@ -112,8 +112,9 @@ def check_base_url(url: str, where: str = "base_url") -> str:
     silently drop a tab or line break) and no ``user:password@``, which would be saved in
     the configuration file: secrets belong in the key variable."""
     if any(char.isspace() or not char.isprintable() for char in url):
-        raise LLMConfigError(f"{where} must not contain spaces, tabs, line breaks or other "
-                             "control characters.")
+        raise LLMConfigError(
+            f"{where} must not contain spaces, tabs, line breaks or other control characters."
+        )
     try:
         parts = urlsplit(url)
         host = parts.hostname

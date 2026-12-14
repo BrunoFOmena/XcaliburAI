@@ -265,12 +265,13 @@ def _cmd_init(args: argparse.Namespace) -> int:
         except LLMConfigError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-        if provider != OPENAI_COMPATIBLE and not args.api_key_env:
+        if provider != OPENAI_COMPATIBLE and key_env == DEFAULT_KEY_ENVS[provider]:
             # The same rule as the real-model script: a named provider's own key never goes
-            # to another endpoint unless the user names the variable (audit of #172).
+            # to another endpoint; the user names another variable for it, with
+            # --api-key-env or at the prompt (audits of #172).
             print(
-                f"error: --base-url replaces the {provider} endpoint: name the key's variable "
-                f"with --api-key-env, so {DEFAULT_KEY_ENVS[provider]} is not sent elsewhere",
+                f"error: --base-url replaces the {provider} endpoint: put the key for it in "
+                f"another variable (--api-key-env), so {key_env} is not sent elsewhere",
                 file=sys.stderr,
             )
             return 2
