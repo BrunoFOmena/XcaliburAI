@@ -44,7 +44,8 @@ def block(chrom: str, start: int, end: int | None, min_dp: int = 30, gt: str = "
 
 def constant_sites(tmp_path: Path, reference: str, gvcfs: list[list[str]],
                    joint: list[str] = (), max_missing: str = "0.2",
-                   bcftools: str | None = None) -> tuple[subprocess.CompletedProcess, dict]:
+                   bcftools: str | None = None,
+                   tmpdir: str | None = None) -> tuple[subprocess.CompletedProcess, dict]:
     """Runs the script; with ``bcftools`` unset, on query output through a fake bcftools."""
     require_bash()
     bin_dir = tmp_path / "bin"
@@ -66,6 +67,8 @@ def constant_sites(tmp_path: Path, reference: str, gvcfs: list[list[str]],
     ref.write_text(reference)
     summary = tmp_path / "callable_sites.tsv"
     env = {"PATH": f"{bin_dir}:/usr/bin:/bin"}
+    if tmpdir is not None:
+        env["TMPDIR"] = tmpdir
     done = subprocess.run(  # noqa: S603 - fixed arguments
         ["bash", str(SCRIPT), str(ref), str(tmp_path / "joint.vcf.gz"), "10", max_missing,
          str(summary), *map(str, gvcfs)],
@@ -126,9 +129,23 @@ def test_only_reference_blocks_with_enough_depth_are_callable(tmp_path):
 
 
 def test_temporary_files_stay_in_the_working_directory_and_are_removed(tmp_path):
-    """#153: the sorted events go to the task directory, not /tmp, and are cleaned up."""
-    done, _ = constant_sites(tmp_path, ">c\nACGT\n", [[block("c", 1, 4)]])
+    """#153/#168: the sorted events go to the task directory, not /tmp, and are cleaned up.
+
+    A TMPDIR that does not exist makes mktemp and sort fail if the script uses it."""
+    missing = str(tmp_path / "no-such-dir")
+    done, _ = constant_sites(tmp_path, ">c\nACGT\n", [[block("c", 1, 4)]], tmpdir=missing)
     assert done.returncode == 0, done.stderr
+    assert done.stdout == "1,1,1,1\n"
+    assert not list(tmp_path.glob("constant_sites.*"))
+
+
+@pytest.mark.parametrize("reference, gvcf", [
+    (">c\nACGT\n", [block("other", 1, 4)]),  # contig not in the reference
+    (">c\nACGT\n", [block("c", 2, 6)]),      # stretch past the end
+])
+def test_temporary_files_are_removed_when_the_script_fails(tmp_path, reference, gvcf):
+    done, _ = constant_sites(tmp_path, reference, [gvcf], tmpdir=str(tmp_path / "none"))
+    assert done.returncode != 0
     assert not list(tmp_path.glob("constant_sites.*"))
 
 
@@ -154,7 +171,13 @@ def test_contigs_that_do_not_match_the_reference_and_bad_limits_are_errors(tmp_p
     assert "c:2-6 goes past the end of contig c (4 bp)" in done.stderr
     done, _ = constant_sites(tmp_path, ">c\r\nACGT\r\n", [[block("c", 1, 4)]])
     assert done.returncode != 0
-    assert "Windows line endings (CRLF)" in done.stderr
+    assert "carriage returns (CR)" in done.stderr
+    done, _ = constant_sites(tmp_path, ">c\nAC\rGT\n", [[block("c", 1, 4)]])  # lone CR
+    assert done.returncode != 0
+    assert "carriage returns (CR)" in done.stderr
+    done, _ = constant_sites(tmp_path, ">c\nACGT\n>c\nAC\n", [[block("c", 1, 4)]])
+    assert done.returncode != 0
+    assert "contig c appears more than once in" in done.stderr
     done, _ = constant_sites(tmp_path, ">c\nACGT\n", [[block("c", 1, 4)]], max_missing="2")
     assert done.returncode != 0
     assert "max_missing must be between 0 and 1" in done.stderr
