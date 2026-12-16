@@ -131,7 +131,8 @@ def test_only_reference_blocks_with_enough_depth_are_callable(tmp_path):
 def test_temporary_files_stay_in_the_working_directory_and_are_removed(tmp_path):
     """#153/#168: the sorted events go to the task directory, not /tmp, and are cleaned up.
 
-    A TMPDIR that does not exist makes mktemp and sort fail if the script uses it."""
+    A TMPDIR that does not exist makes mktemp fail if the script uses it (sort already
+    gets -T "$TMP")."""
     missing = str(tmp_path / "no-such-dir")
     done, _ = constant_sites(tmp_path, ">c\nACGT\n", [[block("c", 1, 4)]], tmpdir=missing)
     assert done.returncode == 0, done.stderr

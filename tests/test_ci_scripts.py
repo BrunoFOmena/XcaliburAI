@@ -417,6 +417,8 @@ def test_the_bcftools_step_finds_the_pinned_bcftools(tmp_path):
 
 
 def test_the_bcftools_step_passes_no_other_version_on(tmp_path):
+    # The step itself does not fail here: with no binary passed on, the bcftools fixture
+    # fails the tests (XCALIBUR_TEST_BCFTOOLS_REQUIRED=1), so only that is checked.
     done, _ = run_bcftools_step(tmp_path, {"a.nf": "1.19"}, version="1.22")
     assert "bcftools 1.19: not found" in done.stdout
     assert "pytest -m bcftools -rA with \n" in done.stdout  # the fixture then fails
