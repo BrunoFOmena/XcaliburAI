@@ -151,7 +151,7 @@ jobs:
           modules=packages/xcalibur-echolas/src/xcalibur_echolas/workflow/modules
           want=$(sed -n 's/.*bioconda::bcftools=\([0-9.]*\).*/\1/p' "$modules"/*.nf | sort -u)
           if [ -z "$want" ] || [ "$(printf '%s\n' "$want" | wc -l)" -ne 1 ]; then
-            echo "::error::the modules must pin a single bcftools version; found: $(echo $want)"
+            echo "::error::the modules must pin a single bcftools version; found: $(printf '%s ' "$want")"
             exit 1
           fi
           for b in "$NXF_CONDA_CACHEDIR"/*/bin/bcftools; do

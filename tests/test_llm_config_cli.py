@@ -663,7 +663,9 @@ def test_check_llm_shows_the_endpoint_host(tmp_path, monkeypatch, capsys, settin
 @pytest.mark.parametrize(
     "url, host",
     [("http://u:p@llm.lab:8000/v1?token=x", "llm.lab:8000"), ("https://api.x.ai/v1", "api.x.ai"),
-     ("not a url", "invalid URL"), ("http://[::1", "invalid URL")],
+     ("not a url", "invalid URL"), ("http://[::1", "invalid URL"),
+     # IPv6 in brackets, so the port is not read as part of the address (#175)
+     ("http://[::1]:8000/v1", "[::1]:8000"), ("http://[fd00::2]/v1", "[fd00::2]")],
 )
 def test_endpoint_host_never_shows_credentials(url, host):
     from xcalibur.llm.presets import endpoint_host
@@ -707,7 +709,10 @@ def test_a_config_file_with_a_bad_address_is_refused(tmp_path, capsys):
     "url, warned",
     [("http://llm.lab:8000/v1", True), ("http://192.168.0.9/v1", True),
      ("https://llm.lab/v1", False), ("http://localhost:8000/v1", False),
-     ("http://127.0.0.1:11434/v1", False), ("http://[::1]:8000/v1", False)],
+     ("http://127.0.0.1:11434/v1", False), ("http://[::1]:8000/v1", False),
+     ("http://127.0.0.2/v1", False),
+     # a DNS name that starts with "127." is another machine (#175)
+     ("http://127.example.org/v1", True)],
 )
 def test_plain_http_to_another_machine_is_warned(tmp_path, monkeypatch, capsys, url, warned):
     path = tmp_path / "c.yaml"

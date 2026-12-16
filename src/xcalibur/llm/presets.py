@@ -12,6 +12,7 @@ release models, so check the provider's model list when one is refused.
 
 from __future__ import annotations
 
+import ipaddress
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -20,7 +21,6 @@ from xcalibur.llm.errors import LLMConfigError
 ANTHROPIC = "anthropic"
 OPENAI_COMPATIBLE = "openai-compatible"
 CUSTOM_KEY_ENV = "XCALIBUR_LLM_API_KEY"
-_LOOPBACK = ("localhost", "127.0.0.1", "::1")
 
 
 @dataclass(frozen=True)
@@ -103,6 +103,8 @@ def endpoint_host(url: str) -> str:
         return "invalid URL"
     if not host:
         return "invalid URL"
+    if ":" in host:  # IPv6: brackets, so the port is not read as part of the address
+        host = f"[{host}]"
     return f"{host}:{port}" if port else host
 
 
@@ -138,5 +140,15 @@ def check_base_url(url: str, where: str = "base_url") -> str:
 def sends_key_in_clear(url: str) -> bool:
     """True for plain http to another machine: the key would travel unencrypted."""
     parts = urlsplit(url)
-    host = parts.hostname or ""
-    return parts.scheme == "http" and host not in _LOOPBACK and not host.startswith("127.")
+    return parts.scheme == "http" and not _is_loopback(parts.hostname or "")
+
+
+def _is_loopback(host: str) -> bool:
+    """``localhost`` or a loopback IP (127.0.0.0/8, ::1). A DNS name that merely starts with
+    ``127.`` (``127.example.org``) is another machine."""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
